@@ -72,7 +72,8 @@ test('Pi routing protects a limited physical endpoint before POST, honors a real
       { ...t0, quota: quota(store, registry, new AbortController().signal) },
       '[usr user unknown] fixture'
     );
-  observe(store, model.provider, { status: 429, headers: { 'retry-after': '1' } });
+  // Keep the limit active through provider startup; the test explicitly clears it below.
+  observe(store, model.provider, { status: 429, headers: { 'retry-after': '90' } });
   await assert.rejects(request(), QuotaStop);
   assert.equal(hits, 0);
   store.db.exec('DELETE FROM limits');

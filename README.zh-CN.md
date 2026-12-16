@@ -53,4 +53,4 @@ bash tests/package.sh
 bash tests/install.sh
 ```
 
-前两项验证类型和离线行为。另可执行 `npm run test:install`，使用本地临时 npm 注册表和空白 Pi 配置验证一行安装、加载和移除。第三项从 npm 本地缓存独立安装生产包，在隔离配置里运行 Pi SDK。第四项需要本机旧版 0.4.2 的目录（可用 `PI_TEST_LEGACY` 指定）和 Pi CLI（默认使用锁定的本地依赖，可用 `PI_TEST_CLI` 指定），在临时配置里验证切换、两个 CLI 进程和回滚。上述命令不调用付费模型。
+前两项验证类型和离线行为。另可执行 `npm run test:install`，使用本地临时 npm 注册表和空白 Pi 配置验证一行安装、加载和移除。第三项打包本地已安装的生产依赖，在空 npm 缓存下离线安装生产包，在隔离配置里运行 Pi SDK。第四项需要本机旧版 0.4.2 的目录（可用 `PI_TEST_LEGACY` 指定）和 Pi CLI（默认使用锁定的本地依赖，可用 `PI_TEST_CLI` 指定），在临时配置里验证切换、两个 CLI 进程和回滚。上述命令不调用付费模型。

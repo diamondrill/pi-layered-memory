@@ -33,7 +33,12 @@ test('Flash example, no implicit substitution and quota threshold', () => {
 test('Pi loads packaged extension in a blank profile and injects memory without starting paid inference', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-profile-'));
   process.env.PI_CODING_AGENT_DIR = root;
-  t.after(() => {
+  let active: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined;
+  t.after(async () => {
+    if (active) {
+      await active.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+      active.dispose();
+    }
     delete process.env.PI_CODING_AGENT_DIR;
     rmSync(root, { recursive: true, force: true });
   });
@@ -66,7 +71,7 @@ test('Pi loads packaged extension in a blank profile and injects memory without 
     resourceLoader: loader,
     sessionManager: SessionManager.inMemory(root),
   });
-  t.after(() => session.dispose());
+  active = session;
   await session.bindExtensions({});
   for (const name of ['memory_read', 'memory_search', 'session_read', 'memory_note'])
     assert.ok(session.getActiveToolNames().includes(name), name);

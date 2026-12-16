@@ -65,6 +65,6 @@ bash tests/package.sh
 bash tests/install.sh
 ```
 
-The first two commands check types and run offline tests. `tests/package.sh` installs the production package from the local npm cache and runs Pi SDK checks in isolation. `tests/install.sh` tests migration, two CLI processes, and rollback. It requires a local copy of the legacy 0.4.2 extension (`PI_TEST_LEGACY`) and the Pi CLI (the locked local dependency by default, or `PI_TEST_CLI`).
+The first two commands check types and run offline tests. `tests/package.sh` packs the locally installed production dependency and tests installation with an empty npm cache and runs Pi SDK checks in isolation. `tests/install.sh` tests migration, two CLI processes, and rollback. It requires a local copy of the legacy 0.4.2 extension (`PI_TEST_LEGACY`) and the Pi CLI (the locked local dependency by default, or `PI_TEST_CLI`).
 
 Run `npm run test:install` to check installation, loading, and removal with a temporary local npm registry and an empty Pi profile. These checks do not call paid models.
