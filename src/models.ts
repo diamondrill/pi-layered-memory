@@ -164,7 +164,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
   const receipt = w.requests.length ? 'Applied: ' + w.requests.join(',') : '';
   const readThrough = new Map<string, number>();
   const failed = new Set<string>();
-  const complete = (id: string) => (readThrough.get(id) ?? -1) >= w.read(id).length;
   const reviewed = new Set<string>();
   let inspected = false;
   const { session } = await createAgentSession({
@@ -185,10 +184,11 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         async execute(_, args) {
           const { id, offset = 0 } = args as { id: string; offset?: number };
           const text = w.read(id);
-          if (offset <= (readThrough.get(id) ?? 0))
+          if (id === 'diff' && offset === 0) inspected = true;
+          if (w.review.includes(id) && offset <= (readThrough.get(id) ?? 0)) {
             readThrough.set(id, Math.max(readThrough.get(id) ?? 0, offset + 16000));
-          if (id === 'diff') inspected = true;
-          if (w.review.includes(id) && complete(id)) reviewed.add(id);
+            if (offset + 16000 >= text.length) reviewed.add(id);
+          }
           return {
             content: [
               {
@@ -248,7 +248,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         ' (' +
         zone() +
         ').\n' +
-        'Apply the current changes. Inspect diff first. Changed summaries to account for: ' +
+        'Changed summary IDs: ' +
         JSON.stringify(w.inputs) +
         '. Required review (read before editing, all pages): ' +
         JSON.stringify(w.review) +
@@ -262,7 +262,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     const last = session.messages.at(-1);
     if (!inspected || last?.role !== 'assistant' || last.stopReason !== 'stop')
       throw Error('Incomplete consolidation');
-    if (!complete('diff')) throw new DOMException('Incomplete diff coverage', 'TimeoutError');
     if (w.review.some((id) => !reviewed.has(id))) throw Error('Incomplete topic review');
     if (failed.size) throw Error('Unresolved draft write');
     const answer = last.content

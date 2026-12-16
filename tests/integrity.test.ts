@@ -83,7 +83,7 @@ test('topic review triggers once, oversized topics and directory are discoverabl
   assert.equal(reviews, 1);
   await run(db, now + 14 * HOUR, async () => assert.fail('unchanged'));
 });
-test('partial paginated diff cannot silently mark 4 summaries processed', async (t) => {
+test('inspect the diff first, then allow targeted reads instead of replaying every page', async (t) => {
   const { db, now, root } = fixture(t);
   for (let i = 0; i < 4; i++) {
     db.observe('s' + i, 'path', now - 8 * HOUR);
@@ -97,20 +97,33 @@ test('partial paginated diff cannot silently mark 4 summaries processed', async 
   });
   const provider = fauxProvider({ models: [{ id: 'fixture' }] });
   runtime.registerNativeProvider(provider.provider);
-  provider.setResponses([
-    fauxAssistantMessage(
-      fauxToolCall('codemode', {
-        code: 'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"unsafe"})',
-      }),
-      { stopReason: 'toolUse' }
-    ),
-    fauxAssistantMessage('done'),
-  ]);
+  const target = {
+    registry: new ModelRegistry(runtime),
+    model: provider.getModel(),
+    thinking: 'low' as const,
+  };
+  const respond = (code: string) =>
+    provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('done'),
+    ]);
+  respond('return await tools.update_memory({id:"core",text:"unsafe"})');
   await assert.rejects(
-    run(db, now, (w) =>
-      integrate({ registry: new ModelRegistry(runtime), model: provider.getModel(), thinking: 'low' }, w)
-    )
+    run(db, now, (w) => integrate(target, w)),
+    /Incomplete consolidation/
   );
   assert.ok(db.searchable(60).every((r) => r.done === null));
-  assert.equal(db.db.prepare('SELECT batch FROM publication').get()!.batch, 2);
+
+  respond(`
+    await tools.inspect_memory({id:"diff"});
+    for (const id of ["s2", "s3"]) await tools.inspect_memory({id:"summary:"+id});
+    return await tools.update_memory({id:"core",text:"reviewed"});
+  `);
+  await run(db, now + 2 * HOUR, (w) => {
+    assert.ok(w.diff.length > 16000);
+    return integrate(target, w);
+  });
+  assert.equal(db.current().core, 'reviewed');
+  assert.ok(db.searchable(60).every((r) => r.done === r.version));
+  assert.equal(db.db.prepare('SELECT batch FROM publication').get()!.batch, null);
 });
