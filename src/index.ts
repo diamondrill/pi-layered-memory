@@ -1,4 +1,4 @@
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, SettingsManager, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { join } from 'node:path';
 import { Store } from './store.ts';
@@ -8,6 +8,7 @@ import { config, target, initializeConfig } from './config.ts';
 import { original, recall, sections } from './recall.ts';
 import { failureCode } from './failure.ts';
 import { schedule } from './schedule.ts';
+import { requestTimeouts } from './models.ts';
 
 export default function memory(pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return;
@@ -59,9 +60,10 @@ export default function memory(pi: ExtensionAPI) {
         const cfg = config(file);
         const signal = controller.signal;
         const guard = quota(db, ctx.modelRegistry, signal);
+        const timeouts = requestTimeouts(SettingsManager.inMemory(pi.getSettings()));
         function available(stage: typeof cfg.extraction) {
           const t = target(ctx, stage);
-          return t && { ...t, signal, quota: guard };
+          return t && { ...t, signal, quota: guard, timeouts };
         }
         await schedule(
           db,

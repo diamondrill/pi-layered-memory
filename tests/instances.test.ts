@@ -57,6 +57,7 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
     );
     utimesSync(file, time / 1000, time / 1000);
   }
+  const timeouts: unknown[][] = [];
   const extractions: string[] = [],
     workers: string[][] = [],
     prompts: string[] = [];
@@ -70,9 +71,12 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
     const faux = fauxProvider({ models: [{ id: 'offline', contextWindow: 128000, maxTokens: 8192 }] });
     runtime.registerNativeProvider(faux.provider);
     faux.setResponses(
-      Array.from({ length: 15 }, () => async (c) => {
+      Array.from({ length: 15 }, () => async (c, options) => {
         const message = JSON.stringify(c.messages);
         const tools = (getCurrentTools(c.messages) ?? []).map((t) => t.name);
+        if (message.includes('Pi transcript format:') || message.includes('Consolidation time:')) {
+          timeouts.push([options?.timeoutMs, options?.websocketConnectTimeoutMs, options?.maxRetries]);
+        }
         if (message.includes('Pi transcript format:')) {
           assert.deepEqual(tools, []);
           const id = message.includes('item1') ? '1' : '2';
@@ -97,7 +101,12 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
       })
     );
     const sm = resume ? SessionManager.open(resume, sessions) : SessionManager.create(root, sessions);
-    const options = { cwd: root, agentDir: root, settingsManager: SettingsManager.inMemory() };
+    const settingsManager = SettingsManager.inMemory({
+      httpIdleTimeoutMs: 41000,
+      websocketConnectTimeoutMs: 7300,
+      retry: { provider: { timeoutMs: 37000, maxRetries: 3 } },
+    });
+    const options = { cwd: root, agentDir: root, settingsManager };
     const loader = new DefaultResourceLoader({
       ...options,
       noSkills: true,
@@ -129,6 +138,7 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
   assert.deepEqual(extractions.sort(), ['1', '2']);
   assert.deepEqual(workers, [['codemode'], ['codemode']]);
   assert.equal(db.current().core, 'two historical items');
+  assert.deepEqual(timeouts, Array.from({ length: 4 }, () => [37000, 7300, 0]));
   assert.ok(prompts.slice(0, 2).every((p) => !p.includes('two historical items')));
   const entry = a.sm.appendCompaction('fixture compaction', null, 9000);
   assert.ok(entry);

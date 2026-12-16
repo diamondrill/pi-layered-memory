@@ -18,6 +18,7 @@ test('only persisted interactive TUI input starts scheduling; shutdown and child
   const pi = {
     on: (name: string, fn: Function) => hooks.set(name, fn),
     registerTool: () => {},
+    getSettings: () => ({}),
   } as unknown as ExtensionAPI;
   process.env.PI_SUBAGENT_CHILD = '1';
   memory(pi);

@@ -10,10 +10,19 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
-import { ModelRuntime, ModelRegistry } from '@earendil-works/pi-coding-agent';
-import { integrate, extract } from '../src/models.ts';
+import { ModelRuntime, ModelRegistry, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { integrate, extract, requestTimeouts } from '../src/models.ts';
 import { run } from '../src/workspace.ts';
 import { Store, HOUR, day } from '../src/store.ts';
+
+test('direct requests respect Pi idle settings and disabled timeouts', () => {
+  assert.equal(requestTimeouts(SettingsManager.inMemory({ httpIdleTimeoutMs: 42000 })).timeoutMs, 42000);
+  const settings = SettingsManager.inMemory({
+    httpIdleTimeoutMs: 'disabled',
+    websocketConnectTimeoutMs: 'disabled',
+  });
+  assert.deepEqual(requestTimeouts(settings), { timeoutMs: 2147483647, websocketConnectTimeoutMs: 0 });
+});
 
 test('consolidation compacts long tool results and publishes after more than ten model turns', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-limit-'));
@@ -118,6 +127,7 @@ test('real Pi SDK: mock provider, no network; extraction, restricted codemode, p
     refreshOnCreate: false,
   });
   const seen: string[][] = [];
+  const timeouts: (number | undefined)[] = [];
   const requests: string[] = [];
   const model = {
     id: 'offline',
@@ -133,7 +143,8 @@ test('real Pi SDK: mock provider, no network; extraction, restricted codemode, p
     apiKey: 'fake',
     baseUrl: 'https://invalid.invalid',
     models: [model],
-    streamSimple(m, c) {
+    streamSimple(m, c, options) {
+      timeouts.push(options?.timeoutMs);
       seen.push((getCurrentTools(c.messages) ?? []).map((x) => x.name));
       requests.push(JSON.stringify(c.messages));
       const stream = createAssistantMessageEventStream();
@@ -197,4 +208,5 @@ test('real Pi SDK: mock provider, no network; extraction, restricted codemode, p
   assert.ok(requests[1].includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
   assert.ok(requests[1].includes(day(now)));
   assert.deepEqual(seen, [[], ['codemode'], ['codemode']]);
+  assert.deepEqual(timeouts, [300000, 300000, 300000]);
 });
