@@ -11,7 +11,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { devNull } from 'node:os';
 import { redact } from './extract.ts';
 import { failureCode } from './failure.ts';
 import { QuotaStop } from './quota.ts';
@@ -48,7 +47,8 @@ function git(cwd: string, ...args: string[]) {
     'git',
     [
       '-c',
-      'core.hooksPath=' + devNull,
+      // Git for Windows understands /dev/null, not Node's Windows device path.
+      'core.hooksPath=/dev/null',
       '-c',
       'core.autocrlf=false',
       '-c',
@@ -60,7 +60,7 @@ function git(cwd: string, ...args: string[]) {
     {
       cwd,
       windowsHide: true,
-      env: { ...env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' },
+      env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],

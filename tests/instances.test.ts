@@ -32,7 +32,10 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
   mkdirSync(sessions, { recursive: true });
   const running: Awaited<ReturnType<typeof createAgentSession>>['session'][] = [];
   t.after(async () => {
-    for (const s of running) await s.dispose();
+    for (const s of running) {
+      await s.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+      s.dispose();
+    }
     db.db.close();
     if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = original;
