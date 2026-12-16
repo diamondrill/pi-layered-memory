@@ -30,6 +30,7 @@ export function describe(id: string, text: string) {
   return `${id}: ${f.description}`;
 }
 export type Work = {
+  signal: AbortSignal;
   inputs: string[];
   startedAt: number;
   directory: string;
@@ -117,9 +118,22 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
     clock = () => now + Date.now() - start;
   const { base, token, notes } = job;
   const { db, root } = store;
-  const { inputs, changes, selected } = candidate(store.searchable(60));
+  const lease = new AbortController();
   let cwd: string | undefined;
+  const heartbeat = setInterval(() => {
+    const time = clock();
+    try {
+      const renewed = db
+        .prepare('UPDATE publication SET expires=? WHERE owner=? AND expires>?')
+        .run(time + HOUR, token, time).changes;
+      if (!renewed) lease.abort(new Error('Expired ownership'));
+    } catch (error) {
+      lease.abort(error);
+    }
+    if (lease.signal.aborted) clearInterval(heartbeat);
+  }, 90000);
   try {
+    const { inputs, changes, selected } = candidate(store.searchable(60));
     const repo = join(root, 'workspace');
     mkdirSync(repo, { recursive: true });
     if (lstatSync(repo).isSymbolicLink()) throw Error('Symbolic workspace');
@@ -201,6 +215,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
     };
     if (!unchanged)
       await agent({
+        signal: lease.signal,
         directory: dir,
         review: base.review ?? [],
         inputs: changes.map((r) => r.id),
@@ -228,6 +243,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
           next.topics[id] = text;
         },
       });
+    lease.signal.throwIfAborted();
     const review = Object.keys(next.topics).filter(
       (k) =>
         Buffer.byteLength(next.topics[k]) >= 15000 &&
@@ -287,6 +303,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       .run(failureCode('consolidation', e), skipped ? 0 : clock() + HOUR, token);
     throw e;
   } finally {
+    clearInterval(heartbeat);
     if (cwd) rmSync(cwd, { recursive: true, force: true });
   }
 }

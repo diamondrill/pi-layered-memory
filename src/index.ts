@@ -80,6 +80,7 @@ export default function memory(pi: ExtensionAPI) {
         );
       })
       .catch((error) => {
+        if (error instanceof Error && error.message === 'Expired ownership') return;
         db.db
           .prepare('UPDATE publication SET error=? WHERE id=1 AND owner IS NULL AND retry<=?')
           .run(failureCode('background', error), Date.now());

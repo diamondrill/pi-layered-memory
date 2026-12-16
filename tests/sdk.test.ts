@@ -72,7 +72,7 @@ test('consolidation compacts long tool results and publishes after more than ten
   assert.equal(db.pending().length, 0);
 });
 
-test('the 30-minute deadline aborts the worker, retaining published state and notes', async (t) => {
+test('losing a consolidation lease cancels the SDK worker and preserves pending notes', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-deadline-'));
   const db = new Store(root);
   t.after(() => {
@@ -87,18 +87,16 @@ test('the 30-minute deadline aborts the worker, retaining published state and no
   });
   const provider = fauxProvider({ models: [{ id: 'test', contextWindow: 128000 }] });
   runtime.registerNativeProvider(provider.provider);
-  const real = globalThis.setTimeout;
-  let armed = 0;
-  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number, ...args: unknown[]) => {
-    if (ms === 1800000) {
-      armed++;
-      return real(fn, 15);
-    }
-    return real(fn, ms, ...args);
+  const interval = globalThis.setInterval;
+  let heartbeat: (() => void) | undefined;
+  t.mock.method(globalThis, 'setInterval', (fn: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 90000) heartbeat = fn;
+    return interval(fn, ms, ...args);
   });
   provider.setResponses([
     async () => {
-      await new Promise((r) => real(r, 100));
+      db.db.exec("UPDATE publication SET owner='replacement'");
+      heartbeat!();
       return fauxAssistantMessage('late');
     },
   ]);
@@ -107,9 +105,9 @@ test('the 30-minute deadline aborts the worker, retaining published state and no
     run(db, Date.now(), (w) =>
       integrate({ registry: new ModelRegistry(runtime), model: provider.getModel(), thinking: 'low' }, w)
     ),
-    { name: 'TimeoutError' }
+    /Expired ownership/
   );
-  assert.equal(armed, 1);
+  assert.ok(heartbeat);
   assert.equal(db.pending().length, 1);
   assert.equal(db.current().commit, '');
 });

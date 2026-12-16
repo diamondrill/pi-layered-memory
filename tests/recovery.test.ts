@@ -30,6 +30,60 @@ function fixture(t: test.TestContext) {
   return { root, repo, s, now, save };
 }
 
+test('consolidation renews every 90 seconds beyond the original lease and stops on exit', async (t) => {
+  const { s, now } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+  const expires = () => s.db.prepare('SELECT expires FROM publication').get()!.expires;
+  s.note('a', 'pending');
+  await run(s, now, async (w) => {
+    t.mock.timers.tick(89999);
+    assert.equal(expires(), now + HOUR);
+    t.mock.timers.tick(1);
+    assert.equal(expires(), now + HOUR + 90000);
+    for (let i = 0; i < 40; i++) t.mock.timers.tick(90000);
+    assert.equal(expires(), Date.now() + HOUR);
+    assert.equal(s.begin(Date.now()), undefined);
+    w.write('core', 'long consolidation');
+  });
+  t.mock.timers.tick(90000);
+  assert.equal(expires(), 0);
+  assert.equal(s.current().core, 'long consolidation');
+});
+
+test('ownership loss aborts a stale worker even if it tries to return a valid draft', async (t) => {
+  const { s, now } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+  s.note('a', 'pending');
+  await assert.rejects(
+    run(s, now, async (w) => {
+      w.write('core', 'stale');
+      s.db.exec("UPDATE publication SET owner='successor', retry=42");
+      t.mock.timers.tick(90000);
+      assert.equal(w.signal.aborted, true);
+    }),
+    /Expired ownership/
+  );
+  assert.equal(s.current().commit, '');
+  assert.equal(s.pending().length, 1);
+  const row = s.db.prepare('SELECT owner,retry FROM publication').get()!;
+  assert.equal(row.owner, 'successor');
+  assert.equal(row.retry, 42);
+});
+
+test('an expired lease cannot publish even before the next heartbeat', async (t) => {
+  const { s, now } = fixture(t);
+  s.note('late', 'pending');
+  await assert.rejects(
+    run(s, now, async (w) => {
+      w.write('core', 'late');
+      s.db.exec('UPDATE publication SET expires=0');
+    }),
+    /Expired ownership/
+  );
+  assert.equal(s.current().commit, '');
+  assert.equal(s.pending().length, 1);
+});
+
 test('refuse symbolic workspace roots without touching the link target', async (t) => {
   const { root, repo, s, now, save } = fixture(t);
   const target = join(root, 'elsewhere');

@@ -93,11 +93,13 @@ export async function extract(t: Target, text: string) {
 }
 const instructions = readFileSync(new URL('../prompts/consolidate.md', import.meta.url), 'utf8');
 export async function integrate(target: Target, work: Work) {
-  target.signal?.throwIfAborted();
+  const signal = target.signal ? AbortSignal.any([target.signal, work.signal]) : work.signal;
+  signal.throwIfAborted();
   await target.quota?.guard(target.model);
+  signal.throwIfAborted();
   const cwd = mkdtempSync(join(work.directory, 'worker-'));
   try {
-    await sessionRun(cwd, target, work);
+    await sessionRun(cwd, { ...target, signal }, work);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -109,7 +111,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     modelsStorePath: join(cwd, 'catalog'),
     refreshOnCreate: false,
   });
-  let timedOut = false;
   // Forward through the host registry so virtual routes and credentials remain host-owned.
   runtime.registerProvider('memory-worker', {
     baseUrl: 'https://invalid.invalid',
@@ -223,10 +224,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
   });
   const abort = () => void session.abort();
   t.signal?.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    void session.abort();
-  }, 30 * 60000);
   try {
     t.signal?.throwIfAborted();
     const names = session.getCallableToolNames().sort().join(',');
@@ -251,11 +248,9 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     if (failed.size) throw Error('Unresolved draft write');
   } finally {
     t.signal?.removeEventListener('abort', abort);
-    clearTimeout(timeout);
     await session.dispose();
     t.signal?.throwIfAborted();
     const end = session.messages.at(-1);
     if (t.quota?.stopped && !(end?.role === 'assistant' && end.stopReason === 'stop')) throw new QuotaStop();
-    if (timedOut) throw new DOMException('Consolidation limit', 'TimeoutError');
   }
 }
