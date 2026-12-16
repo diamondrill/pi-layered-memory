@@ -15,7 +15,7 @@ import { integrate, extract } from '../src/models.ts';
 import { run } from '../src/workspace.ts';
 import { Store, HOUR, day } from '../src/store.ts';
 
-test('unknown model outputs do not publish, and the worker stops after ten model turns', async (t) => {
+test('consolidation compacts long tool results and publishes after more than ten model turns', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-limit-'));
   const db = new Store(root);
   t.after(() => {
@@ -28,46 +28,38 @@ test('unknown model outputs do not publish, and the worker stops after ten model
     modelsStorePath: join(root, 'models'),
     refreshOnCreate: false,
   });
-  const faux = fauxProvider({ models: [{ id: 'local', contextWindow: 128000 }] });
+  const faux = fauxProvider({ models: [{ id: 'local', contextWindow: 48000, maxTokens: 4096 }] });
   runtime.registerNativeProvider(faux.provider);
-  faux.setResponses(
-    Array.from({ length: 11 }, (_, i) =>
-      fauxAssistantMessage(
-        fauxToolCall('codemode', { code: 'return await tools.inspect_memory({id:"diff"})' }, { id: 'x' + i }),
-        { stopReason: 'toolUse' }
-      )
-    )
-  );
+  // Four large tool results cross the SDK threshold before the next response.
+  const steps = Array.from({ length: 10 }, (_, i) => {
+    const code = i < 4
+      ? 'await tools.inspect_memory({id:"diff"}); return "x".repeat(32000)'
+      : i === 9
+      ? 'return await tools.update_memory({id:"core",text:"after compaction"})'
+      : 'return await tools.inspect_memory({id:"core"})';
+    return fauxAssistantMessage(fauxToolCall('codemode', { code }, { id: 'step' + i }), {
+      stopReason: 'toolUse',
+    });
+  });
+  faux.setResponses([
+    ...steps.slice(0, 4),
+    (context) => {
+      assert.match(JSON.stringify(context.messages[0]), /context summarization assistant/);
+      return fauxAssistantMessage('Summary of earlier tool results');
+    },
+    (context) => {
+      assert.match(JSON.stringify(context.messages), /Summary of earlier tool results/);
+      return steps[4];
+    },
+    ...steps.slice(5),
+    fauxAssistantMessage('done'),
+  ]);
   db.note('req', 'remember it');
-  await assert.rejects(
-    run(db, Date.now(), (w) =>
-      integrate({ registry: new ModelRegistry(runtime), model: faux.getModel(), thinking: 'low' }, w)
-    ),
-    { name: 'TimeoutError' }
-  );
-  assert.equal(faux.state.callCount, 10);
-  assert.equal(db.pending().length, 1);
-  assert.equal(db.current().commit, '');
-  const steps = Array.from({ length: 9 }, (_, i) =>
-    fauxAssistantMessage(
-      fauxToolCall(
-        'codemode',
-        {
-          code:
-            i === 8
-              ? 'return await tools.update_memory({id:"core",text:"turn ten"})'
-              : 'return await tools.inspect_memory({id:"diff"})',
-        },
-        { id: 'y' + i }
-      ),
-      { stopReason: 'toolUse' }
-    )
-  );
-  faux.setResponses([...steps, fauxAssistantMessage('done')]);
-  await run(db, Date.now() + 2 * HOUR, (w) =>
+  await run(db, Date.now(), (w) =>
     integrate({ registry: new ModelRegistry(runtime), model: faux.getModel(), thinking: 'low' }, w)
   );
-  assert.equal(db.current().core, 'turn ten');
+  assert.equal(faux.state.callCount, 12);
+  assert.equal(db.current().core, 'after compaction');
   assert.equal(db.pending().length, 0);
 });
 

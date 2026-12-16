@@ -23,7 +23,6 @@ const known = new Map([
   ['Missing request acknowledgment', 'consolidation:missing_receipt'],
   ['Missing core', 'consolidation:missing_core'],
   ['Consolidation limit', 'consolidation:limit'],
-  ['Turn limit', 'consolidation:limit'],
   ['Expired ownership', 'consolidation:expired'],
   ['Stale material', 'consolidation:stale'],
   ['Stale baseline', 'consolidation:stale'],

@@ -101,8 +101,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     modelsStorePath: join(cwd, 'catalog'),
     refreshOnCreate: false,
   });
-  let calls = 0,
-    over = false;
+  let timedOut = false;
   // Forward through the host registry so virtual routes and credentials remain host-owned.
   runtime.registerProvider('memory-worker', {
     baseUrl: 'https://invalid.invalid',
@@ -122,10 +121,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     streamSimple(_model, context, options) {
       if (t.quota?.stopped) throw new QuotaStop();
       t.signal?.throwIfAborted();
-      if (++calls > 10) {
-        over = true;
-        throw new DOMException('Turn limit', 'TimeoutError');
-      }
       return t.registry.streamSimple(t.model, context, {
         reasoning: t.thinking,
         maxRetries: 0,
@@ -141,7 +136,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
   const settingsManager = SettingsManager.inMemory({
     defaultTools: ['codemode'],
     retry: { enabled: false },
-    compaction: { enabled: false },
   });
   const options = { cwd, agentDir: cwd, settingsManager };
   const resourceLoader = new DefaultResourceLoader({
@@ -229,7 +223,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
   const abort = () => void session.abort();
   t.signal?.addEventListener('abort', abort, { once: true });
   const timeout = setTimeout(() => {
-    over = true;
+    timedOut = true;
     void session.abort();
   }, 30 * 60000);
   try {
@@ -280,6 +274,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     t.signal?.throwIfAborted();
     const end = session.messages.at(-1);
     if (t.quota?.stopped && !(end?.role === 'assistant' && end.stopReason === 'stop')) throw new QuotaStop();
-    if (over) throw new DOMException('Consolidation limit', 'TimeoutError');
+    if (timedOut) throw new DOMException('Consolidation limit', 'TimeoutError');
   }
 }
