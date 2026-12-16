@@ -8,7 +8,7 @@ import {
   type ModelRegistry,
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type Usage } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +22,7 @@ export type Target = {
   model: NonNullable<ExtensionContext['model']>;
   thinking: 'low' | 'medium' | 'high';
   signal?: AbortSignal;
+  onUsage?: (usage: Usage) => void;
   quota?: ReturnType<typeof quota>;
   timeouts?: ReturnType<typeof requestTimeouts>;
 };
@@ -78,6 +79,7 @@ export async function extract(t: Target, text: string) {
       }
     )
     .result();
+  if (out.usage) t.onUsage?.(out.usage);
   t.signal?.throwIfAborted();
   if (t.quota?.stopped && out.stopReason !== 'stop') throw new QuotaStop();
   if (out.stopReason !== 'stop') {
@@ -136,7 +138,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     streamSimple(_model, context, options) {
       if (t.quota?.stopped) throw new QuotaStop();
       t.signal?.throwIfAborted();
-      return t.registry.streamSimple(t.model, context, {
+      const stream = t.registry.streamSimple(t.model, context, {
         reasoning: t.thinking,
         timeoutMs: t.timeouts?.timeoutMs ?? options?.timeoutMs,
         websocketConnectTimeoutMs: t.timeouts?.websocketConnectTimeoutMs ?? options?.websocketConnectTimeoutMs,
@@ -148,6 +150,14 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
             ? AbortSignal.any([t.signal, options.signal])
             : t.signal ?? options?.signal,
       });
+      // Observe the same final message without consuming events, including compaction calls.
+      if (t.onUsage) {
+        const report = t.onUsage;
+        void stream.result().then((out) => {
+          if (out.usage) report(out.usage);
+        });
+      }
+      return stream;
     },
   });
   const settingsManager = SettingsManager.inMemory({

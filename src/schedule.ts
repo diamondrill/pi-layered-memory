@@ -1,3 +1,4 @@
+import type { Usage } from '@earendil-works/pi-ai';
 import { readdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -88,6 +89,25 @@ export async function discover(store: Store, root: string, current: string, now:
       if (f.version <= now - 6 * HOUR && day(f.version) >= floor) store.observe(f.id, f.path, f.version);
   });
 }
+function tokenUsage(store: Store, stage: 'extraction' | 'consolidation', model: Target['model']) {
+  let input = 0, output = 0, read = 0, write = 0, reasoning: number | null = null;
+  return {
+    add(usage: Usage) {
+      input += usage.input;
+      output += usage.output;
+      read += usage.cacheRead;
+      write += usage.cacheWrite;
+      if (usage.reasoning !== undefined) reasoning = (reasoning ?? 0) + usage.reasoning;
+    },
+    save() {
+      if (!input && !output && !read && !write) return;
+      store.db.prepare(
+        'INSERT INTO token_usage(time,stage,provider,model,input,output,cache_read,cache_write,reasoning) VALUES(?,?,?,?,?,?,?,?,?)'
+      ).run(Date.now(), stage, model.provider, model.id, input, output, read, write, reasoning);
+    },
+  };
+}
+
 export async function schedule(
   store: Store,
   root: string,
@@ -98,7 +118,8 @@ export async function schedule(
   if (targets.extraction?.signal?.aborted || targets.consolidation?.signal?.aborted) return;
   store.prune();
   if (targets.extraction) {
-    const t = targets.extraction;
+    const usage = tokenUsage(store, 'extraction', targets.extraction.model);
+    const t = { ...targets.extraction, onUsage: usage.add };
     await discover(store, root, current, now);
     const rows = store.db
       .prepare(
@@ -150,8 +171,11 @@ export async function schedule(
           else store.fail(job, Date.now(), failureCode(stage, e));
         }
       })
-    );
+    ).finally(usage.save);
   }
   const t = targets.consolidation;
-  if (t && !t.signal?.aborted && !t.quota?.stopped) await run(store, Date.now(), (w) => integrate(t, w));
+  if (t && !t.signal?.aborted && !t.quota?.stopped) {
+    const usage = tokenUsage(store, 'consolidation', t.model);
+    await run(store, Date.now(), (w) => integrate({ ...t, onUsage: usage.add }, w)).finally(usage.save);
+  }
 }

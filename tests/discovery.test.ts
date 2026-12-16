@@ -40,7 +40,7 @@ function setup(t: test.TestContext, header: string, result: () => unknown) {
   utimesSync(path, stamp / 1000, stamp / 1000);
   const target = {
     registry: { streamSimple: () => ({ result }) },
-    model: { contextWindow: 128000, maxTokens: 8192 },
+    model: { provider: 'fixture', id: 'offline', contextWindow: 128000, maxTokens: 8192 },
     thinking: 'low',
   } as unknown as Target;
   return {
@@ -87,6 +87,30 @@ test('oversized header fails before model work on the retry path', async (t) => 
   assert.equal(store.db.prepare('SELECT error FROM sessions').get()!.error, 'input:header_too_large');
 });
 const reply = (text: string) => ({ stopReason: 'stop', content: [{ type: 'text', text }] });
+test('a batch counts reported tokens once, including failed decoding but not idle checks', async (t) => {
+  let calls = 0;
+  const { path, store, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => ({
+    ...reply(++calls === 1 ? 'invalid' : '{"rollout_summary":"","rollout_slug":""}'),
+    usage: { input: 11, output: 7, reasoning: 2, cacheRead: 3, cacheWrite: 5 },
+  }));
+  const second = path.replace(name, actual);
+  const stamp = statSync(path).mtime;
+  writeFileSync(second, JSON.stringify({ type: 'session', id: actual }) + '\n' +
+    JSON.stringify({ type: 'message', id: 'u', parentId: null, message: {
+      role: 'user', content: 'second', timestamp: stamp.getTime(),
+    } }) + '\n');
+  utimesSync(second, stamp, stamp);
+  await dispatch();
+  await dispatch();
+  assert.equal(calls, 2);
+  const rows = store.db.prepare('SELECT * FROM token_usage').all();
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ ...rows[0], time: 0 }, {
+    time: 0, stage: 'extraction', provider: 'fixture', model: 'offline', input: 22,
+    output: 14, reasoning: 4, cache_read: 6, cache_write: 10,
+  });
+});
+
 test('use header identity for exclusion, legacy failed alias cleanup, extraction and recall', async (t) => {
   let calls = 0;
   const { store, path, dispatch } = setup(
