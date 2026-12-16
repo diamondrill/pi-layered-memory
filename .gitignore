@@ -1,10 +1,11 @@
 node_modules/
 *.tgz
-# Local acceptance material and personal session selectors
+# Internal design, acceptance material and personal session selectors
 tests/*.live.ts
 tests/flash-provider.ts
 验收记录.md
 决策记录.md
 技术设计.md
+Codex记忆插件对照.md
 *.sqlite*
 *.log
