@@ -196,6 +196,7 @@ test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes o
   seed('a', now);
   a.finish(a.claim('a', now + 7 * HOUR)!, null, now + 7 * HOUR);
   await run(a, now + 7 * HOUR, async (w) => {
+    assert.ok(w.diff.includes('- deleted rollout_summaries/a.md'));
     assert.match(w.diff, /deleted file/);
     assert.equal(w.read('core'), 'corrected');
   });

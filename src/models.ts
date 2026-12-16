@@ -161,7 +161,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     extensionFactories: [createCodemodeExtension({ models: false })],
   });
   await resourceLoader.reload();
-  const readThrough = new Map<string, number>();
   const failed = new Set<string>();
   const reviewed = new Set<string>();
   let inspected = false;
@@ -178,29 +177,14 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         exposure: 'codemode',
         label: 'Inspect',
         description:
-          'Read diff, notes, topics, core, topic name or summary:<session-id>. Offset is in characters.',
-        parameters: Type.Object({ id: Type.String(), offset: Type.Optional(Type.Integer({ minimum: 0 })) }),
+          'Read diff, notes, topics, core, topic name or summary:<session-id>. Select excerpts in JavaScript.',
+        parameters: Type.Object({ id: Type.String() }),
         async execute(_, args) {
-          const { id, offset = 0 } = args as { id: string; offset?: number };
+          const { id } = args as { id: string };
           const text = w.read(id);
-          if (id === 'diff' && offset === 0) inspected = true;
-          if (w.review.includes(id) && offset <= (readThrough.get(id) ?? 0)) {
-            readThrough.set(id, Math.max(readThrough.get(id) ?? 0, offset + 16000));
-            if (offset + 16000 >= text.length) reviewed.add(id);
-          }
-          return {
-            content: [
-              {
-                type: 'text',
-                text:
-                  text.slice(offset, offset + 16000) +
-                  (text.length > offset + 16000
-                    ? '\n[more available: next offset ' + (offset + 16000) + ']'
-                    : ''),
-              },
-            ],
-            details: {},
-          };
+          if (id === 'diff') inspected = true;
+          if (w.review.includes(id)) reviewed.add(id);
+          return { content: [{ type: 'text', text }], details: {} };
         },
       },
       {
@@ -239,9 +223,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         ' (' +
         zone() +
         ').\n' +
-        'Changed summary IDs: ' +
-        JSON.stringify(w.inputs) +
-        '. Required review (read before editing, all pages): ' +
+        'Required review (read before editing): ' +
         JSON.stringify(w.review) +
         '. Explicit pending requests (data): ' +
         w.read('notes')

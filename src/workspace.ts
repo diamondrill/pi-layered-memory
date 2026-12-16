@@ -66,6 +66,28 @@ function git(cwd: string, ...args: string[]) {
     }
   );
 }
+export function renderDiff(status: string, body: string) {
+  const labels: Record<string, string> = { A: 'added', M: 'modified', D: 'deleted' };
+  const manifest = status
+    .trimEnd()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [kind, path] = line.split('\t');
+      if (!labels[kind]) throw Error('Unexpected workspace status');
+      return '- ' + labels[kind] + ' ' + path;
+    });
+  const limit = 4 * 1024 * 1024;
+  if (Buffer.byteLength(body) > limit) {
+    // Streaming decoding holds back an incomplete trailing UTF-8 sequence.
+    body =
+      new TextDecoder().decode(Buffer.from(body).subarray(0, limit), { stream: true }) +
+      '\n[workspace diff truncated at ' +
+      limit +
+      ' bytes]\n';
+  }
+  return '## Status\n\n' + manifest.join('\n') + '\n\n## Diff\n\n' + body;
+}
 function intact(dir: string) {
   if (!existsSync(dir)) return false;
   if (lstatSync(dir).isSymbolicLink()) throw Error('Symbolic baseline');
@@ -202,7 +224,8 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       if (!Object.hasOwn(inputs, id)) rmSync(join(dir, file(id)), { force: true });
     for (const row of selected.values()) writeFileSync(join(dir, file(row.id)), renderSummary(row));
     git(dir, 'add', '-A');
-    const diff = git(dir, 'diff', '--cached', '--no-renames');
+    const args = ['diff', '--cached', '--no-renames'];
+    const diff = renderDiff(git(dir, ...args, '--name-status'), git(dir, ...args));
     const next: Snapshot = { core: base.core, topics: { ...base.topics }, inputs, commit: token };
     const read = (id: string) => {
       if (id === 'diff') return diff;

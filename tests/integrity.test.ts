@@ -7,7 +7,7 @@ import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { fauxProvider, fauxToolCall, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Store, HOUR } from '../src/store.ts';
 import { integrate } from '../src/models.ts';
-import { run } from '../src/workspace.ts';
+import { run, renderDiff } from '../src/workspace.ts';
 import { sections, recall } from '../src/recall.ts';
 function fixture(t: test.TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-integrity-'));
@@ -86,7 +86,19 @@ test('topic review triggers once, oversized topics and directory are discoverabl
   assert.equal(reviews, 1);
   await run(db, now + 14 * HOUR, async () => assert.fail('unchanged'));
 });
-test('inspect the diff first, then allow targeted reads instead of replaying every page', async (t) => {
+test('diff body budget excludes the complete manifest and ends at a UTF-8 boundary', () => {
+  const limit = 4 * 1024 * 1024;
+  const status = 'A\trollout_summaries/a.md\nM\trollout_summaries/b.md\nD\trollout_summaries/c.md\n';
+  const prefix =
+    '## Status\n\n- added rollout_summaries/a.md\n- modified rollout_summaries/b.md\n- deleted rollout_summaries/c.md\n\n## Diff\n\n';
+  const body = 'a'.repeat(limit - 2);
+  assert.ok(renderDiff(status, body + 'ab') === prefix + body + 'ab');
+  assert.ok(
+    renderDiff(status, body + '测') === prefix + body + '\n[workspace diff truncated at 4194304 bytes]\n'
+  );
+});
+
+test('inspect the diff first and read the full material inside Codemode', async (t) => {
   const { db, now, root } = fixture(t);
   for (let i = 0; i < 4; i++) {
     db.observe('s' + i, 'path', now - 8 * HOUR);
@@ -118,12 +130,14 @@ test('inspect the diff first, then allow targeted reads instead of replaying eve
   assert.ok(db.searchable(60).every((r) => r.done === null));
 
   respond(`
-    await tools.inspect_memory({id:"diff"});
+    const diff = await tools.inspect_memory({id:"diff"});
+    if (!diff.startsWith("## Status") || !diff.includes("## Diff") || !diff.includes("Session: s3") || !diff.slice(diff.lastIndexOf("Session: s3")).includes("x".repeat(5000))) throw Error("incomplete");
     for (const id of ["s2", "s3"]) await tools.inspect_memory({id:"summary:"+id});
     return await tools.update_memory({id:"core",text:"reviewed"});
   `);
   await run(db, now + 2 * HOUR, (w) => {
     assert.ok(w.diff.length > 16000);
+    assert.ok(w.diff.includes('- added rollout_summaries/s3.md'));
     return integrate(target, w);
   });
   assert.equal(db.current().core, 'reviewed');
