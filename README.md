@@ -1,12 +1,14 @@
-# pi-memory
+# pi-layered-memory
 
 Pi 原生记忆扩展。首次使用从近期会话提取摘要，后台整合为长期记忆。每轮提供核心、专题目录和待处理的用户变更；主模型按需读取专题、搜索历史或核对已定位的原文。多个 Pi 实例共享 SQLite 和本地 Git 基准，不需要常驻服务、向量库或额外检索插件。
 
 ## 快速开始
 
-已有 Pi 1.10.0 和 Git 即可。SQLite 由 Node.js 自带，不需要另外安装数据库或启动服务。当前版本尚未公开发布；以下命令适用于拿到源码的用户。先进入源码目录：
+已有 Pi 1.10.0 和 Git 即可。SQLite 由 Node.js 自带，不需要另外安装数据库或启动服务。当前版本从源码安装：
 
 ```sh
+git clone https://github.com/diamondrill/pi-layered-memory.git
+cd pi-layered-memory
 npm ci --omit=dev --legacy-peer-deps --ignore-scripts
 pi install .
 ```
@@ -51,4 +53,4 @@ bash tests/package.sh
 bash tests/install.sh
 ```
 
-前两项验证类型和离线行为。另可执行 `npm run test:install`，使用本地临时 npm 注册表和空白 Pi 配置验证一行安装、加载和移除。第三项从 npm 本地缓存独立安装生产包，在隔离配置里运行 Pi SDK。第四项需要本机旧版 0.4.2 的目录（可用 `PI_TEST_LEGACY` 指定）和 Pi CLI（默认使用锁定的本地依赖，可用 `PI_TEST_CLI` 指定），在临时配置里验证切换、两个 CLI 进程和回滚。上述命令不调用付费模型。另行手动运行的真实模型验收方案和结果保存在源码目录的《验收记录.md》，不随包分发。
+前两项验证类型和离线行为。另可执行 `npm run test:install`，使用本地临时 npm 注册表和空白 Pi 配置验证一行安装、加载和移除。第三项从 npm 本地缓存独立安装生产包，在隔离配置里运行 Pi SDK。第四项需要本机旧版 0.4.2 的目录（可用 `PI_TEST_LEGACY` 指定）和 Pi CLI（默认使用锁定的本地依赖，可用 `PI_TEST_CLI` 指定），在临时配置里验证切换、两个 CLI 进程和回滚。上述命令不调用付费模型。
