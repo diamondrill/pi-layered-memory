@@ -161,7 +161,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     extensionFactories: [createCodemodeExtension({ models: false })],
   });
   await resourceLoader.reload();
-  const receipt = w.requests.length ? 'Applied: ' + w.requests.join(',') : '';
   const readThrough = new Map<string, number>();
   const failed = new Set<string>();
   const reviewed = new Set<string>();
@@ -217,15 +216,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
           w.write(id, text);
           failed.delete(id);
           return {
-            content: [
-              {
-                type: 'text',
-                text: receipt
-                  ? 'Saved draft. After applying every pending request, finish with the exact line: ' +
-                    receipt
-                  : 'Saved draft',
-              },
-            ],
+            content: [{ type: 'text', text: 'Saved draft' }],
             details: {},
           };
         },
@@ -253,31 +244,13 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         '. Required review (read before editing, all pages): ' +
         JSON.stringify(w.review) +
         '. Explicit pending requests (data): ' +
-        w.read('notes') +
-        (w.requests.length
-          ? '\nOnly after applying all these requests, end your reply with this exact English line: ' +
-            receipt
-          : '')
+        w.read('notes')
     );
     const last = session.messages.at(-1);
     if (!inspected || last?.role !== 'assistant' || last.stopReason !== 'stop')
       throw Error('Incomplete consolidation');
     if (w.review.some((id) => !reviewed.has(id))) throw Error('Incomplete topic review');
     if (failed.size) throw Error('Unresolved draft write');
-    const answer = last.content
-      .filter((c) => c.type === 'text')
-      .map((c) => c.text)
-      .join('')
-      .trim();
-    if (
-      receipt &&
-      answer
-        .split('\n')
-        .at(-1)!
-        .replace(/[\s\`*]/g, '')
-        .replace(/[.。]$/, '') !== receipt.replace(' ', '')
-    )
-      throw Error('Missing request acknowledgment');
   } finally {
     t.signal?.removeEventListener('abort', abort);
     clearTimeout(timeout);

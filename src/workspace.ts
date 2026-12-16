@@ -34,7 +34,6 @@ export type Work = {
   startedAt: number;
   directory: string;
   review: string[];
-  requests: number[];
   diff: string;
   read: (id: string) => string;
   write: (id: string, text: string | null) => void;
@@ -223,7 +222,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       await agent({
         directory: dir,
         review: base.review ?? [],
-        requests: notes.filter((n) => n.action).map((n) => n.id),
         inputs: changes.map((r) => r.id),
         startedAt: now,
         diff,

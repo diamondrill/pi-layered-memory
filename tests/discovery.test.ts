@@ -149,11 +149,11 @@ test('consolidation stores a bounded diagnostic instead of provider text', async
   store.note('x', 'pending');
   await assert.rejects(
     run(store, now, async () => {
-      throw Error('Missing request acknowledgment');
+      throw Error('Unresolved draft write');
     })
   );
   assert.equal(
     store.db.prepare('SELECT error FROM publication').get()!.error,
-    'consolidation:missing_receipt'
+    'consolidation:write_failed'
   );
 });

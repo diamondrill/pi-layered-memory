@@ -19,10 +19,11 @@ function fixture(t: test.TestContext) {
   });
   return { root, db, now };
 }
-test('explicit operations have a 1000-byte body budget, remain pending after a missed acknowledgment or invalid write', async (t) => {
+test('explicit changes survive invalid writes and publish without a formatted receipt', async (t) => {
   const { root, db, now } = fixture(t);
   db.note('one', 'x'.repeat(1000), 'forget');
   assert.equal(db.pending()[0].body.length, 1000);
+  db.note('two', 'Use metric units.', 'remember');
   assert.match(sections(db).memory_changes, /forget: x/);
   assert.throws(() => db.note('secret', 'API_KEY=test-123456789', 'remember'));
   const runtime = await ModelRuntime.create({
@@ -38,23 +39,25 @@ test('explicit operations have a 1000-byte body budget, remain pending after a m
     model: provider.getModel(),
     thinking: 'low' as const,
   };
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     const code =
       'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"' +
-      (i === 1 ? 'x'.repeat(10001) : '# Memory') +
+      (i === 0 ? 'x'.repeat(10001) : '# Memory: Use metric units.') +
       '"})';
     provider.setResponses([
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(i ? '已处理。\nApplied: 1。' : 'done'),
+      fauxAssistantMessage('已处理。'),
     ]);
     const promise = run(db, now + i * 2 * HOUR, (w) => integrate(target, w));
-    if (i < 2) {
-      await assert.rejects(promise);
-      assert.equal(db.pending().length, 1);
+    if (i === 0) {
+      await assert.rejects(promise, /Unresolved draft write/);
+      assert.equal(db.pending().length, 2);
       assert.equal(db.current().commit, '');
     } else {
       await promise;
+      assert.equal(db.current().core, '# Memory: Use metric units.');
       assert.equal(db.pending().length, 0);
+      assert.equal(db.db.prepare("SELECT count(*) AS n FROM notes WHERE applied=1 AND body=''").get()!.n, 2);
     }
   }
 });

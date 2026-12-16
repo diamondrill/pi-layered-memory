@@ -19,7 +19,6 @@ const known = new Map([
   ['Incomplete consolidation', 'consolidation:incomplete'],
   ['Incomplete topic review', 'consolidation:partial_review'],
   ['Unresolved draft write', 'consolidation:write_failed'],
-  ['Missing request acknowledgment', 'consolidation:missing_receipt'],
   ['Missing core', 'consolidation:missing_core'],
   ['Consolidation limit', 'consolidation:limit'],
   ['Expired ownership', 'consolidation:expired'],
