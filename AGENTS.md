@@ -1,7 +1,8 @@
-# Git 工作规则
+# Git workflow
 
-1. 更新前运行 `git status --short --branch`，检查已有改动，保留其他人的未提交工作。
-2. 每次更新后验证实际结果。代码变更运行 `npm run typecheck` 和 `npm test`；文档或仓库配置变更检查对应内容和生效范围。
-3. 验证通过后，按独立变更逐项暂存，检查 `git diff --cached`，在本地提交并报告提交号和验证结果。验证失败时说明阻塞原因。
-4. 内部决策、技术设计、验收记录、对照文档和个人会话材料只留本地。遵守 `.gitignore`，不得将这些资料加入发布分支或推送至远端。
-5. 仅在用户明确授权时推送指定分支。推送前检查待发布的全部提交，确认不含无关改动和内部资料。
+1. Run `git status --short --branch` before editing. Preserve unrelated work. For every change, including documentation and configuration, create or switch to a task branch with an appropriate prefix: `feat/`, `fix/`, `docs/`, `test/`, `ci/`, or `chore/`. Keep unrelated tasks on separate branches. Never edit, commit, or push directly on `main`.
+2. Write all code comments in English. Keep `AGENTS.md` in English.
+3. Verify each change before committing. Run `npm run typecheck` and `npm test` for code changes. For documentation and configuration, check the affected content, links, and behavior. If verification fails, report the blocker.
+4. Stage only the relevant changes, inspect `git diff --cached`, and make a separate local commit for each independent change. Report the commit IDs and verification results.
+5. Keep internal decisions, design notes, acceptance records, comparison documents, and personal session material local. Respect `.gitignore` and exclude these files from all published history.
+6. Push only to a branch explicitly authorized by the user. Before pushing, review every outgoing commit for unrelated changes and internal material. Merging requires separate, explicit user approval.
