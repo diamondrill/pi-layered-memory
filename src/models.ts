@@ -54,7 +54,6 @@ export function budget(t: Target) {
 export async function extract(t: Target, text: string) {
   t.signal?.throwIfAborted();
   await t.quota?.guard(t.model);
-  const timeout = AbortSignal.timeout(30 * 60000);
   const example = text.match(/^\[([\w-]{1,64}) user[ \]]/m)?.[1] ?? 'ID';
   let status = 0;
   const out = await t.registry
@@ -74,14 +73,13 @@ export async function extract(t: Target, text: string) {
           t.quota?.response(response, model);
         },
         maxTokens: Math.min(8192, t.model.maxTokens || 8192),
-        signal: t.signal ? AbortSignal.any([t.signal, timeout]) : timeout,
+        signal: t.signal,
       }
     )
     .result();
   t.signal?.throwIfAborted();
   if (t.quota?.stopped && out.stopReason !== 'stop') throw new QuotaStop();
   if (out.stopReason !== 'stop') {
-    timeout.throwIfAborted();
     if (status >= 400) throw Error('Extraction HTTP ' + status);
     throw Error('Extraction did not finish: ' + out.stopReason);
   }

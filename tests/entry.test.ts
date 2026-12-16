@@ -19,6 +19,18 @@ import {
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { settings, blocked } from '../src/config.ts';
 
+test('extraction claim limit defaults to two and only accepts integers from 1 to 128', () => {
+  assert.equal(settings('{}').extraction.maxRolloutsPerStartup, 2);
+  for (const value of [1, 128])
+    assert.equal(
+      settings(JSON.stringify({ extraction: { maxRolloutsPerStartup: value } })).extraction
+        .maxRolloutsPerStartup,
+      value
+    );
+  for (const value of [0, 129, 1.5, '8', null, false])
+    assert.throws(() => settings(JSON.stringify({ extraction: { maxRolloutsPerStartup: value } })));
+  assert.throws(() => settings('{"consolidation":{"maxRolloutsPerStartup":8}}'));
+});
 test('Flash example, no implicit substitution and quota threshold', () => {
   const cfg = settings(readFileSync(new URL('../config.example.jsonc', import.meta.url), 'utf8'));
   assert.equal(cfg.extraction.model, 'deepseek/deepseek-flash');

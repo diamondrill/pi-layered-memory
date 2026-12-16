@@ -47,9 +47,55 @@ function setup(t: test.TestContext, header: string, result: () => unknown) {
     store,
     now,
     path,
-    dispatch: (id = 'active') => schedule(store, sessions, id, { extraction: target }, now),
+    dispatch: (id = 'active', maxRolloutsPerStartup = 2) =>
+      schedule(store, sessions, id, { extraction: target, maxRolloutsPerStartup }, now),
   };
 }
+test('newest jobs are claimed first, queued jobs occupy slots and only eight requests run', async (t) => {
+  let calls = 0,
+    live = 0,
+    peak = 0,
+    claimed = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { store, now, path, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), async () => {
+    if (!calls++) {
+      claimed = Number(
+        store.db.prepare('SELECT count(*) AS n FROM sessions WHERE owner IS NOT NULL').get()!.n
+      );
+      setTimeout(release, 1000).unref();
+    }
+    peak = Math.max(peak, ++live);
+    if (live === 8) release();
+    await gate;
+    live--;
+    return reply('{"rollout_summary":"","rollout_slug":""}');
+  });
+  for (let i = 1; i <= 10; i++) {
+    const id = name.slice(0, -2) + String(i).padStart(2, '0');
+    const file = path.replace(name, id);
+    const stamp = now - 8 * HOUR + i * 1000;
+    writeFileSync(
+      file,
+      JSON.stringify({ type: 'session', id }) +
+        '\n' +
+        JSON.stringify({
+          type: 'message',
+          id: 'u',
+          parentId: null,
+          message: { role: 'user', content: 'test', timestamp: stamp },
+        }) +
+        '\n'
+    );
+    utimesSync(file, stamp / 1000, stamp / 1000);
+  }
+  await dispatch('active', 10);
+  assert.deepEqual([claimed, peak, calls], [10, 8, 10]);
+  assert.equal(store.db.prepare('SELECT id FROM sessions WHERE processed IS NULL').get()!.id, name);
+});
+
 test('header scan counts UTF-8 bytes including newline, with exact EOF allowed', async (t) => {
   const limit = 1024 * 1024;
   const prefix = JSON.stringify({ type: 'session', id: name, cwd: '测' });
@@ -152,8 +198,5 @@ test('consolidation stores a bounded diagnostic instead of provider text', async
       throw Error('Unresolved draft write');
     })
   );
-  assert.equal(
-    store.db.prepare('SELECT error FROM publication').get()!.error,
-    'consolidation:write_failed'
-  );
+  assert.equal(store.db.prepare('SELECT error FROM publication').get()!.error, 'consolidation:write_failed');
 });

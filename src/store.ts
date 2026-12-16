@@ -1,3 +1,4 @@
+import { DEFAULT_CLAIMS } from './config.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -103,24 +104,33 @@ export class Store {
       )
       .run(id, path, version);
   }
-  claim(id: string, now: number): Job | undefined {
+  claim(id: string, now: number, limit = DEFAULT_CLAIMS): Job | undefined {
     const token = randomUUID();
     const row = this.db
       .prepare(
         `UPDATE sessions SET owner=?,expires=? WHERE id=? AND processed IS NOT version
-      AND version<=? AND expires<=? AND attempts<3 AND retry<=? AND (SELECT count(*) FROM sessions WHERE expires>?)<2 RETURNING version`
+      AND version<=? AND expires<=? AND attempts<3 AND retry<=? AND (SELECT count(*) FROM sessions WHERE expires>?)<? RETURNING version`
       )
-      .get(token, now + HOUR, id, now - 6 * HOUR, now, now, now);
+      .get(token, now + HOUR, id, now - 6 * HOUR, now, now, now, limit);
     if (row) return { id, token, version: Number(row.version) };
+  }
+  startExtraction(job: Job, activity: number, now: number, limit = DEFAULT_CLAIMS) {
+    // Expired queued claims may resume only if no successor took over and a slot is free.
+    return !!this.db
+      .prepare(
+        `UPDATE sessions SET activity=?,expires=? WHERE id=? AND version=? AND owner=?
+       AND (expires>? OR (SELECT count(*) FROM sessions WHERE expires>?)<?)`
+      )
+      .run(activity, now + HOUR, job.id, job.version, job.token, now, now, limit).changes;
   }
   finish(job: Job, value: Summary | null, now: number, source?: SessionSource) {
     const timing = source && value ? summaryTimes(source, value.summary) : null;
     this.tx(() => {
       const n = this.db
         .prepare(
-          `UPDATE sessions SET processed=version,owner=NULL,expires=0,error=NULL WHERE id=? AND version=? AND owner=? AND expires>?`
+          `UPDATE sessions SET processed=version,owner=NULL,expires=0,error=NULL WHERE id=? AND version=? AND owner=?`
         )
-        .run(job.id, job.version, job.token, now);
+        .run(job.id, job.version, job.token);
       if (!n.changes) throw Error('Stale extraction');
       if (value)
         this.db

@@ -5,6 +5,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync, linkSync, unlinkSyn
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Target } from './models.ts';
 
+export const DEFAULT_CLAIMS = 2;
 type Stage = { model: string | null; thinking: Target['thinking'] };
 export function settings(text: string) {
   const errors: ParseError[] = [];
@@ -23,7 +24,9 @@ export function settings(text: string) {
       !entry ||
       typeof entry !== 'object' ||
       Array.isArray(entry) ||
-      Object.keys(entry).some((k) => !['model', 'thinking'].includes(k))
+      Object.keys(entry).some(
+        (k) => !['model', 'thinking'].includes(k) && !(name === 'extraction' && k === 'maxRolloutsPerStartup')
+      )
     )
       throw Error('Invalid ' + name + ' configuration');
     const model = entry.model ?? null,
@@ -33,7 +36,15 @@ export function settings(text: string) {
     if (!['low', 'medium', 'high'].includes(thinking)) throw Error('Invalid thinking level');
     return { model, thinking };
   }
-  return { extraction: stage('extraction', 'low'), consolidation: stage('consolidation', 'medium') };
+  const extraction = stage('extraction', 'low');
+  const limit = data.extraction?.maxRolloutsPerStartup;
+  const maxRolloutsPerStartup = limit === undefined ? DEFAULT_CLAIMS : limit;
+  if (!Number.isInteger(maxRolloutsPerStartup) || maxRolloutsPerStartup < 1 || maxRolloutsPerStartup > 128)
+    throw Error('Expected extraction.maxRolloutsPerStartup to be an integer from 1 to 128');
+  return {
+    extraction: { ...extraction, maxRolloutsPerStartup },
+    consolidation: stage('consolidation', 'medium'),
+  };
 }
 export function initializeConfig(file: string) {
   if (existsSync(file)) return;
@@ -45,6 +56,7 @@ export function initializeConfig(file: string) {
     `{
   // null uses the current Pi model and its quota. Set "provider/model" to override.
   // Choose a lightweight model with reliable structured output.
+  // maxRolloutsPerStartup limits claims per check and across instances (1-128).
   "extraction": ${JSON.stringify(defaults.extraction)},
   // Choose a model with strong reasoning and reliable tool use.
   "consolidation": ${JSON.stringify(defaults.consolidation)}

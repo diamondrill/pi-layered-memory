@@ -27,7 +27,7 @@ If Pi already works, you can use the extension without configuring another model
 
 ```jsonc
 {
-  "extraction": { "model": null, "thinking": "low" },
+  "extraction": { "model": null, "thinking": "low", "maxRolloutsPerStartup": 2 },
   "consolidation": { "model": null, "thinking": "medium" }
 }
 ```
@@ -44,11 +44,11 @@ The extension checks official Codex OAuth and Anthropic OAuth usage windows and 
 
 ## Scheduling and recall
 
-- **Trigger:** Interactive input in a persistent TUI session starts a background check. Opening or resuming a session alone, noninteractive runs, and subagents do not trigger routine checks.
+- **Trigger:** Only the first interactive input after starting or resuming a persistent TUI session starts a routine check. Opening or resuming a session alone, noninteractive runs, and subagents do not trigger routine checks.
 - **Eligibility:** Pi scans UUID-suffixed files directly under `sessions/<project>/`, excluding the current session. Sessions must have been idle for at least six hours and updated within the last ten active days. An active day is a local calendar day with user activity, counted once across instances.
 - **Recall:** `memory_read`, `memory_search`, and `session_read` are available in regular main sessions. Search covers all topics and the last 30 active days of summaries. Set `all` to extend that window to 60 active days. Topics omitted from the injected index remain searchable.
 - **Explicit changes:** `memory_note` records requests to remember, correct, or forget. A note can contain up to 1,000 UTF-8 bytes. Pending notes totaling 4,000 bytes can trigger early consolidation. Forgetting changes long-term memory; it does not erase original transcripts or retained summaries.
-- **Concurrency and recovery:** Each pass claims up to two extractions. The shared database allows two extractions and one consolidation at a time. Successful consolidation starts a six-hour cooldown. Failure preserves the previous baseline. Ordinary failures wait at least one hour; a crashed worker's lease must expire before takeover. Later eligible input triggers the next check. There is no wake-up timer or task status command.
+- **Concurrency and recovery:** `extraction.maxRolloutsPerStartup` (1–128, default 2) limits both claims per check and active extraction leases across instances. Newer sessions go first. Queued jobs count toward the limit; each worker instance runs at most eight requests concurrently. Each extraction lease lasts one hour and refreshes once before the request. Only one consolidation can run at a time. Successful consolidation starts a six-hour cooldown. Failure preserves the previous baseline. Ordinary failures wait at least one hour; a crashed worker's lease must expire before takeover. Later eligible input triggers the next check. There is no wake-up timer or task status command.
 
 ## Backup and restore
 

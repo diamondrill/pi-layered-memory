@@ -18,7 +18,10 @@ test('only persisted interactive TUI input starts scheduling; shutdown and child
   const pi = {
     on: (name: string, fn: Function) => hooks.set(name, fn),
     registerTool: () => {},
-    getSettings: () => ({}),
+    getSettings: () => {
+      checks++;
+      return {};
+    },
   } as unknown as ExtensionAPI;
   process.env.PI_SUBAGENT_CHILD = '1';
   memory(pi);
@@ -33,7 +36,8 @@ test('only persisted interactive TUI input starts scheduling; shutdown and child
     ui: { notify: () => count++ },
     sessionManager: { getSessionId: () => 'active', getSessionFile: () => 'active.jsonl' },
   };
-  let count = 0;
+  let count = 0,
+    checks = 0;
   const emit = (name: string, event: unknown, more = {}) => hooks.get(name)!(event, { ...ctx, ...more });
   emit('session_start', { reason: 'resume' });
   assert.equal(count, 0);
@@ -51,6 +55,15 @@ test('only persisted interactive TUI input starts scheduling; shutdown and child
   );
   assert.equal(existsSync(join(rootdb, 'state.sqlite')), false);
   emit('input', { source: 'interactive', text: 'user' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  emit('input', { source: 'interactive', text: 'same session' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(checks, 1);
+  await emit('session_shutdown', { reason: 'new' });
+  emit('session_start', { reason: 'new' });
+  emit('input', { source: 'interactive', text: 'first turn after switch' });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(checks, 2);
   await emit('session_shutdown', { reason: 'quit' });
   const db = new Store(rootdb);
   try {

@@ -19,10 +19,12 @@ export default function memory(pi: ExtensionAPI) {
   const store = () => (db ??= new Store(root));
   let task: Promise<void> | undefined,
     urgent = false,
+    checked = false,
     reminded = false;
   let gitReady = false;
   let controller = new AbortController();
   pi.on('session_start', (event, ctx) => {
+    checked = false;
     if (controller.signal.aborted) controller = new AbortController();
     if (ctx.mode !== 'tui') return;
     initializeConfig(file);
@@ -61,7 +63,7 @@ export default function memory(pi: ExtensionAPI) {
         const signal = controller.signal;
         const guard = quota(db, ctx.modelRegistry, signal);
         const timeouts = requestTimeouts(SettingsManager.inMemory(pi.getSettings()));
-        function available(stage: typeof cfg.extraction) {
+        function available(stage: typeof cfg.consolidation) {
           const t = target(ctx, stage);
           return t && { ...t, signal, quota: guard, timeouts };
         }
@@ -70,6 +72,7 @@ export default function memory(pi: ExtensionAPI) {
           join(agentDir, 'sessions'),
           current,
           {
+            maxRolloutsPerStartup: cfg.extraction.maxRolloutsPerStartup,
             extraction: onlyNotes ? undefined : available(cfg.extraction),
             consolidation: available(cfg.consolidation),
           },
@@ -98,6 +101,8 @@ export default function memory(pi: ExtensionAPI) {
     )
       return;
     store().active(Date.now());
+    if (checked) return;
+    checked = true;
     launch(ctx);
   });
   pi.on('before_agent_start', (e) => {
