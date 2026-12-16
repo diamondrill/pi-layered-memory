@@ -125,7 +125,11 @@ test('quota denial and shutdown do not spend attempts, publish drafts or call a 
 });
 test('zero advertised limits on Pi virtual models must not erase a session or pass zero output tokens', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-virtual-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new Store(root);
+  t.after(() => {
+    store.db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const credentials = new InMemoryCredentialStore();
   await credentials.modify('faux', async () => ({ type: 'api_key', key: 'mock' }));
   const runtime = await ModelRuntime.create({
@@ -156,8 +160,6 @@ test('zero advertised limits on Pi virtual models must not erase a session or pa
   faux.setResponses([fauxAssistantMessage('{"rollout_slug":"pref","rollout_summary":"fact [msg:abc]"}')]);
   assert.ok(await extract(target, '[abc user unknown] hello'));
   assert.equal(routed, 1);
-  const store = new Store(root);
-  t.after(() => store.db.close());
   store.note('operation', 'remember: virtual works');
   faux.setResponses([
     fauxAssistantMessage(
