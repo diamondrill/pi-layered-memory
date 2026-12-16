@@ -49,7 +49,7 @@ try {
     if (dir === cwd)
       assert.ok(
         meta.files.every((x) =>
-          /^(src\/|prompts\/|LICENSE(?:-Codex)?$|README.md$|package.json$|config.example.jsonc$|THIRD_PARTY.md$)/.test(
+          /^(src\/|prompts\/|LICENSE(?:-Codex)?$|README(?:\.zh-CN)?\.md$|package\.json$|config\.example\.jsonc$|THIRD_PARTY\.md$)/.test(
             x.path
           )
         ),
