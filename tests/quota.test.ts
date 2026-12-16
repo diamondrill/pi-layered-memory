@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { core } from './core.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -164,13 +165,13 @@ test('zero advertised limits on Pi virtual models must not erase a session or pa
   faux.setResponses([
     fauxAssistantMessage(
       fauxToolCall('codemode', {
-        code: 'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"virtual works"})',
+        code: `await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:${JSON.stringify(core('virtual works'))}})`,
       }),
       { stopReason: 'toolUse' }
     ),
     fauxAssistantMessage('Done'),
   ]);
   await run(store, Date.now(), (w) => integrate(target, w));
-  assert.equal(store.current().core, 'virtual works');
+  assert.equal(store.current().core, core('virtual works'));
   assert.equal(routed, 3);
 });

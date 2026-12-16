@@ -17,7 +17,7 @@ const known = new Map([
   ['Malformed message citation', 'output:malformed_citation'],
   ['Missing or unknown source message id', 'output:invalid_citation'],
   ['Incomplete consolidation', 'consolidation:incomplete'],
-  ['Incomplete topic review', 'consolidation:partial_review'],
+  ['Missing core headings', 'consolidation:missing_headings'],
   ['Unresolved draft write', 'consolidation:write_failed'],
   ['Missing core', 'consolidation:missing_core'],
   ['Consolidation limit', 'consolidation:limit'],

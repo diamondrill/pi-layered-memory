@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { core } from './core.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,7 +45,7 @@ test('consolidation compacts long tool results and publishes after more than ten
     const code = i < 4
       ? 'await tools.inspect_memory({id:"diff"}); return "x".repeat(32000)'
       : i === 9
-      ? 'return await tools.update_memory({id:"core",text:"after compaction"})'
+      ? `return await tools.update_memory({id:"core",text:${JSON.stringify(core('after compaction'))}})`
       : 'return await tools.inspect_memory({id:"core"})';
     return fauxAssistantMessage(fauxToolCall('codemode', { code }, { id: 'step' + i }), {
       stopReason: 'toolUse',
@@ -68,7 +69,7 @@ test('consolidation compacts long tool results and publishes after more than ten
     integrate({ registry: new ModelRegistry(runtime), model: faux.getModel(), thinking: 'low' }, w)
   );
   assert.equal(faux.state.callCount, 12);
-  assert.equal(db.current().core, 'after compaction');
+  assert.equal(db.current().core, core('after compaction'));
   assert.equal(db.pending().length, 0);
 });
 
@@ -172,7 +173,7 @@ test('real Pi SDK: mock provider, no network; extraction, restricted codemode, p
                   id: 'x',
                   name: 'codemode',
                   arguments: {
-                    code: 'await tools.inspect_memory({id:"diff"}); return await tools.update_memory({id:"core",text:"remember this"})',
+                    code: `await tools.inspect_memory({id:"diff"}); return await tools.update_memory({id:"core",text:${JSON.stringify(core('remember this'))}})`,
                   },
                 },
               ]
@@ -201,7 +202,7 @@ test('real Pi SDK: mock provider, no network; extraction, restricted codemode, p
   assert.equal(summary?.slug, 'test');
   db.finish(db.claim('sid', now)!, summary, now);
   await run(db, now, (w) => integrate(target, w));
-  assert.equal(db.current().core, 'remember this');
+  assert.equal(db.current().core, core('remember this'));
   assert.ok(requests[0].includes('Required output check:'));
   assert.ok(requests[0].includes('[msg:ab12cd34]'));
   assert.ok(requests[1].includes('Consolidation time:'));

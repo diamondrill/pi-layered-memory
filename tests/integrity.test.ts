@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { core } from './core.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,9 +42,9 @@ test('explicit changes survive invalid writes and publish without a formatted re
   };
   for (let i = 0; i < 2; i++) {
     const code =
-      'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"' +
-      (i === 0 ? 'x'.repeat(10001) : '# Memory: Use metric units.') +
-      '"})';
+      'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:' +
+      JSON.stringify(i === 0 ? core('x'.repeat(10001)) : core('Use metric units.')) +
+      '})';
     provider.setResponses([
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('已处理。'),
@@ -55,13 +56,13 @@ test('explicit changes survive invalid writes and publish without a formatted re
       assert.equal(db.current().commit, '');
     } else {
       await promise;
-      assert.equal(db.current().core, '# Memory: Use metric units.');
+      assert.equal(db.current().core, core('Use metric units.'));
       assert.equal(db.pending().length, 0);
       assert.equal(db.db.prepare("SELECT count(*) AS n FROM notes WHERE applied=1 AND body=''").get()!.n, 2);
     }
   }
 });
-test('topic review triggers once, oversized topics and directory are discoverable, unrelated changes do not reschedule', async (t) => {
+test('large topics and directories remain searchable without scheduling a review', async (t) => {
   const { db, now } = fixture(t);
   db.note('first', 'build');
   const topic = (id: string, body: string) =>
@@ -77,13 +78,9 @@ test('topic review triggers once, oversized topics and directory are discoverabl
   const d = sections(db).memory_topics;
   assert.ok(Buffer.byteLength(d) <= 8000 && !d.includes('t74:'));
   assert.match(recall(db, 'memory_search', { query: '独立主题74' }), /t74/);
-  let reviews = 0;
-  await run(db, now + 7 * HOUR, async (w) => {
-    reviews++;
-    assert.match(w.read('topics'), /t74/);
-    assert.match(w.read('t1'), /文/);
-  });
-  assert.equal(reviews, 1);
+  assert.match(db.current().topics.t1, /文/);
+  assert.ok(!('review' in db.current()));
+  await run(db, now + 7 * HOUR, async () => assert.fail('unnecessary review'));
   await run(db, now + 14 * HOUR, async () => assert.fail('unchanged'));
 });
 test('diff body budget excludes the complete manifest and ends at a UTF-8 boundary', () => {
@@ -129,18 +126,26 @@ test('inspect the diff first and read the full material inside Codemode', async 
   );
   assert.ok(db.searchable(60).every((r) => r.done === null));
 
+  respond('await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"## User Profile"})');
+  await assert.rejects(run(db, now + 2 * HOUR, (w) => integrate(target, w)), /Unresolved draft write/);
+  assert.equal(db.current().commit, '');
+
+  respond('return await tools.inspect_memory({id:"diff"})');
+  await assert.rejects(run(db, now + 4 * HOUR, (w) => integrate(target, w)), /Missing core headings/);
+  assert.equal(db.current().commit, '');
+
   respond(`
     const diff = await tools.inspect_memory({id:"diff"});
     if (!diff.startsWith("## Status") || !diff.includes("## Diff") || !diff.includes("Session: s3") || !diff.slice(diff.lastIndexOf("Session: s3")).includes("x".repeat(5000))) throw Error("incomplete");
     for (const id of ["s2", "s3"]) await tools.inspect_memory({id:"summary:"+id});
-    return await tools.update_memory({id:"core",text:"reviewed"});
+    return await tools.update_memory({id:"core",text:${JSON.stringify(core('reviewed'))}});
   `);
-  await run(db, now + 2 * HOUR, (w) => {
+  await run(db, now + 6 * HOUR, (w) => {
     assert.ok(w.diff.length > 16000);
     assert.ok(w.diff.includes('- added rollout_summaries/s3.md'));
     return integrate(target, w);
   });
-  assert.equal(db.current().core, 'reviewed');
+  assert.equal(db.current().core, core('reviewed'));
   assert.ok(db.searchable(60).every((r) => r.done === r.version));
   assert.equal(db.db.prepare('SELECT batch FROM publication').get()!.batch, null);
 });

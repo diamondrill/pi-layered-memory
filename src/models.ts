@@ -104,6 +104,11 @@ export async function integrate(target: Target, work: Work) {
     rmSync(cwd, { recursive: true, force: true });
   }
 }
+function checkCore(text: string | null) {
+  const lines = new Set(text?.split('\n').map((line) => line.trim()));
+  if (!['## User Profile', '## User preferences', '## General Tips'].every((h) => lines.has(h)))
+    throw Error('Missing core headings');
+}
 async function sessionRun(cwd: string, t: Target, w: Work) {
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
@@ -162,7 +167,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
   });
   await resourceLoader.reload();
   const failed = new Set<string>();
-  const reviewed = new Set<string>();
   let inspected = false;
   const { session } = await createAgentSession({
     ...options,
@@ -183,7 +187,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
           const { id } = args as { id: string };
           const text = w.read(id);
           if (id === 'diff') inspected = true;
-          if (w.review.includes(id)) reviewed.add(id);
           return { content: [{ type: 'text', text }], details: {} };
         },
       },
@@ -197,6 +200,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
           const { id, text } = args as { id: string; text: string | null };
           failed.add(id);
           if (!inspected) throw Error('Inspect the diff first');
+          if (id === 'core') checkCore(text);
           w.write(id, text);
           failed.delete(id);
           return {
@@ -223,16 +227,14 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         ' (' +
         zone() +
         ').\n' +
-        'Required review (read before editing): ' +
-        JSON.stringify(w.review) +
-        '. Explicit pending requests (data): ' +
+        'Explicit pending requests (data): ' +
         w.read('notes')
     );
     const last = session.messages.at(-1);
     if (!inspected || last?.role !== 'assistant' || last.stopReason !== 'stop')
       throw Error('Incomplete consolidation');
-    if (w.review.some((id) => !reviewed.has(id))) throw Error('Incomplete topic review');
     if (failed.size) throw Error('Unresolved draft write');
+    checkCore(w.read('core'));
   } finally {
     t.signal?.removeEventListener('abort', abort);
     clearTimeout(timeout);

@@ -33,7 +33,6 @@ export type Work = {
   inputs: string[];
   startedAt: number;
   directory: string;
-  review: string[];
   diff: string;
   read: (id: string) => string;
   write: (id: string, text: string | null) => void;
@@ -177,7 +176,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       rmSync(join(repo, name), { recursive: true, force: true });
     }
     const unchanged =
-      !base.review?.length &&
       !changes.length &&
       !notes.length &&
       Object.keys(base.inputs).length === Object.keys(inputs).length &&
@@ -244,7 +242,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
     if (!unchanged)
       await agent({
         directory: dir,
-        review: base.review ?? [],
         inputs: changes.map((r) => r.id),
         startedAt: now,
         diff,
@@ -270,19 +267,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
           next.topics[id] = text;
         },
       });
-    const review = Object.keys(next.topics).filter(
-      (k) =>
-        Buffer.byteLength(next.topics[k]) >= 15000 &&
-        next.topics[k] !== base.topics[k] &&
-        !base.review?.includes(k)
-    );
-    if (
-      Buffer.byteLength(read('topics') + '\n') >= 6000 &&
-      !base.review?.includes('topics') &&
-      Object.entries(next.topics).some(([k, v]) => v !== base.topics[k])
-    )
-      review.unshift('topics');
-    if (review.length) next.review = review;
     if (!next.core.trim()) throw Error('Missing core');
     writeFileSync(join(dir, 'memory_summary.md'), next.core);
     rmSync(join(dir, 'topics'), { recursive: true, force: true });
