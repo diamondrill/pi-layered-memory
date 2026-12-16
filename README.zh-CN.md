@@ -1,0 +1,56 @@
+# pi-layered-memory
+
+[English](README.md) | 简体中文
+
+Pi 原生记忆扩展。首次使用从近期会话提取摘要，后台整合为长期记忆。每轮提供核心、专题目录和待处理的用户变更；主模型按需读取专题、搜索历史或核对已定位的原文。多个 Pi 实例共享 SQLite 和本地 Git 基准，不需要常驻服务、向量库或额外检索插件。
+
+## 快速开始
+
+请先安装 Pi 1.10.0、Node.js 22.19.0 或更高版本和 Git。SQLite 由 Node.js 自带，不需要另外安装数据库或启动服务。当前版本从源码安装：
+
+```sh
+git clone https://github.com/diamondrill/pi-layered-memory.git
+cd pi-layered-memory
+npm ci --omit=dev --legacy-peer-deps --ignore-scripts
+pi install .
+```
+
+重新启动 Pi 或执行 `/reload`。请保留源码目录，Pi 会从该目录加载扩展。用 `pi list` 查看安装路径；在同一目录执行 `pi remove .` 解除注册。卸载保留记忆数据。不要与旧版 `npm:pi-memory` 同时启用。
+
+首次进入交互式 Pi 会自动生成配置，保留你已有的设置。没有指定后台模型时，插件会用当前主模型处理近期会话，消耗该模型的额度。可在输入第一条消息前编辑配置。若启动时提示缺少 Git，安装 [Git](https://git-scm.com/downloads)，确认终端能运行 `git --version`，再 `/reload`。在此之前暂停后台模型请求，已有记忆仍可读取。
+
+**试一下：** 告诉 Pi「请记住，以后导出样本清单用 TSV」，新开一个会话问「样本清单默认用什么格式？」。明确提出的变更笔记从下一轮起可用，普通对话需要满足下述后台处理条件。
+
+## 配置
+
+配置文件为 `<Pi agentDir>/pi-memory/config.jsonc`。两阶段分别指定 Pi 已注册的 `provider/model` 或虚拟模型。省略某个阶段的模型时，由认领该任务的 Pi 实例提供当前主模型。强度支持 low、medium、high，默认分别为 low 和 medium。若两阶段都未指定模型，交互式启动时会显示英文提醒。自动创建的配置以 null 表示继承，不包含密钥。以下是默认配置。只要 Pi 已经能正常对话，就不需要再指定模型。
+
+```jsonc
+{
+  "extraction": { "model": null, "thinking": "low" },
+  "consolidation": { "model": null, "thinking": "medium" }
+}
+```
+
+后台请求会把选中的材料发给相应模型，计入其用量。插件过滤系统注入、思考、图片、记忆工具回显和部分常见凭据格式；无法识别所有秘密。支持官方 Codex OAuth、Anthropic OAuth 用量窗口和 DeepSeek 余额可用性查询。任一可见窗口剩余低于 25% 或明确限额时跳过，恰好 25% 允许。余额没有总额分母时仅判断是否可用。其他模型使用 Pi 暴露的响应头和限额信号；不支持或查询失败时按正常调度规则执行。不会把自定义端点的凭据转发到官方用量接口。
+
+## 使用与恢复
+
+- 持久化 TUI 会话收到用户输入后异步检查。空启动、恢复、非交互任务及子 Agent 不触发常规调度。扫描当前配置的 `sessions/<项目>/*.jsonl` 顶层 UUID 文件，排除当前会话。闲置至少 6 小时，最近 10 个累计活跃日内更新的会话可提取。
+- 普通主会话可用 `memory_read`、`memory_search`、`session_read`。默认搜索最近 30 个活跃日的摘要和全部专题，`all` 可扩大到 60 个活跃日。专题目录超出注入预算的部分仍可搜索。
+- 用户明确要求记住、纠正或遗忘时，用 `memory_note` 追加变更。每条正文最多 1,000 UTF-8 字节，累计 4,000 字节可提前整合。遗忘更新长期记忆的现行结论，不擦除原始会话和仍在保留期内的历史摘要。
+- 每次最多认领两场提取，全库同时最多两场提取和一次整合。整合成功后冷却 6 小时，失败不推进基准。普通失败等待至少 1 小时，崩溃后租约到期才能接管，均由后续合格输入触发。没有定时唤醒和任务状态命令。
+- `pi-memory/state.sqlite` 是发布与任务状态的依据，`workspace/` 保存 Git 工作副本。完整备份和恢复前先退出共享该目录的所有实例，再复制整个 `pi-memory/` 目录，包括存在的 WAL 文件。不要直接编辑工作副本。
+
+## 源码验证
+
+执行 `npm ci --ignore-scripts` 后，在源码目录运行：
+
+```sh
+npm run typecheck
+npm test
+bash tests/package.sh
+bash tests/install.sh
+```
+
+前两项验证类型和离线行为。另可执行 `npm run test:install`，使用本地临时 npm 注册表和空白 Pi 配置验证一行安装、加载和移除。第三项从 npm 本地缓存独立安装生产包，在隔离配置里运行 Pi SDK。第四项需要本机旧版 0.4.2 的目录（可用 `PI_TEST_LEGACY` 指定）和 Pi CLI（默认使用锁定的本地依赖，可用 `PI_TEST_CLI` 指定），在临时配置里验证切换、两个 CLI 进程和回滚。上述命令不调用付费模型。
