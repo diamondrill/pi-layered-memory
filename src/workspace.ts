@@ -80,32 +80,18 @@ function intact(dir: string) {
     throw e;
   }
 }
-function candidate(base: Snapshot, rows: Row[], limit: number) {
-  const available = rows.filter((r) => r.strikes < 3);
-  const changes = available
+function candidate(rows: Row[]) {
+  const changes = rows
     .filter((r) => r.done !== r.version)
     .sort((a, b) => a.wait - b.wait || a.id.localeCompare(b.id))
-    .slice(0, limit);
+    .slice(0, 256);
   const selected = new Map(changes.map((r) => [r.id, r]));
-  const inputs: Record<string, number> = Object.create(null);
-  for (const r of changes) inputs[r.id] = r.version;
-  let count = changes.length;
-  // Keep deferred versions ahead of unchanged filler.
   for (const row of rows) {
-    if (count === 256) break;
-    if (row.done !== row.version && !selected.has(row.id) && Object.hasOwn(base.inputs, row.id)) {
-      inputs[row.id] = base.inputs[row.id];
-      count++;
-    }
+    if (selected.size === 256) break;
+    if (row.done === row.version) selected.set(row.id, row);
   }
-  for (const row of available) {
-    if (count === 256) break;
-    if (row.done === row.version) {
-      selected.set(row.id, row);
-      inputs[row.id] = row.version;
-      count++;
-    }
-  }
+  const inputs: Record<string, number> = Object.create(null);
+  for (const row of selected.values()) inputs[row.id] = row.version;
   return { changes, selected, inputs };
 }
 export function renderSummary(row: Row) {
@@ -129,13 +115,9 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
   if (!job) return;
   const start = Date.now(),
     clock = () => now + Date.now() - start;
-  const { base, token, notes, batch } = job;
+  const { base, token, notes } = job;
   const { db, root } = store;
-  const { inputs, changes, selected } = candidate(
-    base,
-    store.searchable(60),
-    batch === 0 && !notes.length ? 256 : batch
-  );
+  const { inputs, changes, selected } = candidate(store.searchable(60));
   let cwd: string | undefined;
   try {
     const repo = join(root, 'workspace');
@@ -187,7 +169,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       for (const [id, version] of Object.entries(base.inputs)) {
         const row = selected.get(id);
         if (row?.version === version) writeFileSync(join(dir, file(id)), renderSummary(row));
-        else if (Object.hasOwn(inputs, id) && !row) delete inputs[id];
       }
       git(dir, 'add', '-A');
       git(
@@ -282,7 +263,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       for (const r of changes) {
         if (
           !db
-            .prepare('UPDATE summaries SET done=version,strikes=0 WHERE id=? AND version=?')
+            .prepare('UPDATE summaries SET done=version WHERE id=? AND version=?')
             .run(r.id, r.version).changes
         )
           throw Error('Stale material');
@@ -292,7 +273,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       if (
         !db
           .prepare(
-            `UPDATE publication SET snapshot=?,success=?,batch=NULL,retry=0,error=NULL,owner=NULL,expires=0 WHERE owner=? AND expires>?`
+            `UPDATE publication SET snapshot=?,success=?,retry=0,error=NULL,owner=NULL,expires=0 WHERE owner=? AND expires>?`
           )
           .run(JSON.stringify(next), t, token, t).changes
       )
@@ -302,27 +283,8 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
     if (base.commit) rmSync(join(repo, base.commit), { recursive: true, force: true });
   } catch (e) {
     const skipped = e instanceof QuotaStop || (e instanceof DOMException && e.name === 'AbortError');
-    const timeout = e instanceof DOMException && e.name === 'TimeoutError';
-    store.tx(() => {
-      const n = db
-        .prepare('UPDATE publication SET owner=NULL,expires=0,error=?,retry=?,batch=? WHERE owner=?')
-        .run(
-          failureCode('consolidation', e),
-          skipped ? 0 : clock() + HOUR,
-          timeout && notes.length
-            ? 0
-            : timeout && changes.length
-            ? Math.max(1, Math.floor(changes.length / 2))
-            : batch,
-          token
-        );
-      if (n.changes && !skipped && changes.length === 1 && !notes.length && !base.review?.length) {
-        const r = changes[0];
-        db.prepare(
-          'UPDATE summaries SET strikes=' + (timeout ? 'strikes+1' : '0') + ' WHERE id=? AND version=?'
-        ).run(r.id, r.version);
-      }
-    });
+    db.prepare('UPDATE publication SET owner=NULL,expires=0,error=?,retry=? WHERE owner=?')
+      .run(failureCode('consolidation', e), skipped ? 0 : clock() + HOUR, token);
     throw e;
   } finally {
     if (cwd) rmSync(cwd, { recursive: true, force: true });

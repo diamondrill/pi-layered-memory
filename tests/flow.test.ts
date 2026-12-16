@@ -220,7 +220,7 @@ test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes o
   assert.equal(a.current().core, 'corrected');
 });
 
-test('timeouts shrink only pending changes; fourth single attempt skips quarantined version', async (t) => {
+test('timeouts preserve the entire pending batch and do not isolate summaries', async (t) => {
   const { a, now, ready } = fixture(t);
   for (const id of ['a', 'b', 'c', 'd']) ready(id);
   const counts: number[] = [];
@@ -232,10 +232,10 @@ test('timeouts shrink only pending changes; fourth single attempt skips quaranti
       })
     );
   }
-  assert.deepEqual(counts, [4, 2, 1, 1, 1]);
+  assert.deepEqual(counts, [4, 4, 4, 4, 4]);
   await run(a, now + 5 * (HOUR + 10000), async (w) => {
     assert.ok(w.inputs.length > 0);
-    assert.ok(!w.inputs.includes('a'));
+    assert.ok(w.inputs.includes('a'));
     w.write('core', 'others');
   });
   assert.equal(a.searchable(60).length, 4);
@@ -246,5 +246,5 @@ test('timeouts shrink only pending changes; fourth single attempt skips quaranti
     assert.ok(w.inputs.includes('a'));
     assert.match(w.read('summary:a'), /replacement/);
   });
-  assert.equal(a.searchable(60).find((r) => r.id === 'a')!.strikes, 0);
+  assert.equal(a.searchable(60).find((r) => r.id === 'a')!.version, now + 5 * HOUR);
 });

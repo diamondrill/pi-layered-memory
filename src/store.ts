@@ -16,7 +16,6 @@ export type Row = Summary & {
   id: string;
   version: number;
   done: number | null;
-  strikes: number;
   timing: string | null;
   path: string;
   wait: number;
@@ -60,10 +59,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,path TEXT,version INTEGER,processed INTEGER,
         owner TEXT,expires INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry INTEGER DEFAULT 0,error TEXT);
       CREATE TABLE IF NOT EXISTS summaries(id TEXT PRIMARY KEY,version INTEGER,summary TEXT,slug TEXT,
-        wait INTEGER,done INTEGER,strikes INTEGER DEFAULT 0);
+        wait INTEGER,done INTEGER);
       CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY,source TEXT UNIQUE,body TEXT,applied INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS publication(id INTEGER PRIMARY KEY,snapshot TEXT,owner TEXT,expires INTEGER DEFAULT 0,
-        success INTEGER,retry INTEGER DEFAULT 0,batch INTEGER,error TEXT,triggered INTEGER DEFAULT 0);
+        success INTEGER,retry INTEGER DEFAULT 0,error TEXT,triggered INTEGER DEFAULT 0);
       INSERT OR IGNORE INTO publication(id) VALUES(1);`);
     this.tx(() => {
       for (const table of ['sessions', 'summaries']) {
@@ -132,13 +131,14 @@ export class Store {
         )
         .run(job.id, job.version, job.token);
       if (!n.changes) throw Error('Stale extraction');
-      if (value)
+      if (value) {
         this.db
           .prepare(
             'INSERT OR REPLACE INTO summaries(id,version,summary,slug,wait,timing,activity) SELECT ?,?,?,?,?,?,activity FROM sessions WHERE id=?'
           )
           .run(job.id, job.version, value.summary, value.slug, now, timing, job.id);
-      else this.db.prepare('DELETE FROM summaries WHERE id=?').run(job.id);
+        this.db.prepare('UPDATE publication SET retry=0 WHERE id=1 AND owner IS NULL AND retry>0').run();
+      } else this.db.prepare('DELETE FROM summaries WHERE id=?').run(job.id);
     });
   }
   fail(job: Job, now: number, error: string) {
@@ -195,7 +195,7 @@ export class Store {
       this.db
         .prepare('UPDATE publication SET owner=?,expires=?,triggered=? WHERE id=1')
         .run(token, now + HOUR, urgent ? last : row.triggered);
-      return { token, notes, batch: row.batch === null ? 256 : Number(row.batch), base: this.current() };
+      return { token, notes, base: this.current() };
     });
   }
 }

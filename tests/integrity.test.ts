@@ -128,5 +128,5 @@ test('inspect the diff first, then allow targeted reads instead of replaying eve
   });
   assert.equal(db.current().core, 'reviewed');
   assert.ok(db.searchable(60).every((r) => r.done === r.version));
-  assert.equal(db.db.prepare('SELECT batch FROM publication').get()!.batch, null);
+  assert.equal(db.db.prepare('SELECT retry FROM publication').get()!.retry, 0);
 });
