@@ -1,0 +1,1 @@
+prompts/extract.md is copied unmodified from OpenAI Codex (Apache-2.0), https://github.com/openai/codex/blob/405de5bd73a459e005c330a20a3fee576d0ad1bc/codex-rs/memories/write/templates/memories/stage_one_system_v2.md . See LICENSE-Codex.

@@ -1,0 +1,157 @@
+import { readdir, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { day, HOUR, Store } from './store.ts';
+import { budget, extract, integrate, type Target } from './models.ts';
+import { failureCode } from './failure.ts';
+import { select, branch, sessionId, userText } from './extract.ts';
+import { messageTime, lastActivity } from './time.ts';
+import { QuotaStop } from './quota.ts';
+import { run } from './workspace.ts';
+
+export async function discover(store: Store, root: string, current: string, now: number) {
+  if (!existsSync(root)) return;
+  let floor = store.cutoff(10);
+  const files: { path: string; id: string; version: number }[] = [];
+  for (const dir of await readdir(root, { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    const folder = join(root, dir.name);
+    for (const file of await readdir(folder, { withFileTypes: true })) {
+      const id = /_([0-9a-f-]{36})\.jsonl$/i.exec(file.name)?.[1];
+      if (!id || !file.isFile()) continue;
+      const path = join(folder, file.name);
+      try {
+        const version = Math.floor((await stat(path)).mtimeMs);
+        if (day(version) >= floor) files.push({ id, path, version });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
+    }
+  }
+  const bootstrap = floor === '0000-00-00';
+  const candidates: typeof files = [];
+  const aliases: typeof files = [];
+  for (const file of files.sort((a, b) => b.version - a.version)) {
+    if (day(file.version) < floor) break;
+    if (!bootstrap && file.version > now - 6 * HOUR) continue;
+    try {
+      const actual = await sessionId(file.path);
+      if (actual !== file.id) {
+        aliases.push({ ...file });
+        file.id = actual;
+      }
+    } catch (e) {
+      // A malformed or unreadable file still needs a key for bounded retries.
+      if (
+        !(e instanceof SyntaxError) &&
+        !['ENOENT', 'EACCES', 'EPERM', 'ELOOP'].includes((e as NodeJS.ErrnoException).code ?? '')
+      )
+        throw e;
+      candidates.push(file);
+      continue;
+    }
+    if (file.id === current) continue;
+    candidates.push(file);
+    if (bootstrap) {
+      if (store.db.prepare('SELECT 1 FROM sessions WHERE id=? AND version=?').get(file.id, file.version))
+        continue;
+      let entries;
+      try {
+        entries = (await branch(file.path, file.id)).entries;
+      } catch (e) {
+        if (!(e instanceof SyntaxError)) throw e;
+        // Run malformed inputs through the normal per-version failure path.
+        continue;
+      }
+      const dates = new Set<number>();
+      for (const e of entries)
+        if (e.type === 'message' && e.message?.role === 'user' && userText(e)) {
+          const ms = messageTime(e);
+          if (ms !== null && ms <= now) dates.add(ms);
+        }
+      store.tx(() => {
+        for (const ms of dates) store.active(ms);
+      });
+      floor = store.cutoff(10);
+    }
+  }
+  store.tx(() => {
+    // Only discard obsolete filename claims, never prior summaries or live leases.
+    for (const alias of aliases)
+      store.db
+        .prepare(
+          `DELETE FROM sessions WHERE id=? AND path=? AND version<=? AND expires<=?
+        AND processed IS NULL AND NOT EXISTS (SELECT 1 FROM summaries WHERE id=sessions.id)`
+        )
+        .run(alias.id, alias.path, alias.version, now);
+    for (const f of candidates)
+      if (f.version <= now - 6 * HOUR && day(f.version) >= floor) store.observe(f.id, f.path, f.version);
+  });
+}
+export async function schedule(
+  store: Store,
+  root: string,
+  current: string,
+  targets: { extraction?: Target; consolidation?: Target },
+  now: number
+) {
+  if (targets.extraction?.signal?.aborted || targets.consolidation?.signal?.aborted) return;
+  store.prune();
+  if (targets.extraction) {
+    const t = targets.extraction;
+    await discover(store, root, current, now);
+    const rows = store.db
+      .prepare(
+        `SELECT id,path FROM sessions WHERE id<>? AND processed IS NOT version AND attempts<3 AND expires<=? AND retry<=?
+      AND date(coalesce(activity,version)/1000,'unixepoch','localtime')>=? AND max(version,coalesce(activity,version))<=? ORDER BY version LIMIT 2`
+      )
+      .all(current, now, now, store.cutoff(10), now - 6 * HOUR);
+    if (t.signal?.aborted) return;
+    if (rows.length && t.quota && !(await t.quota.check(t.model))) return;
+    await Promise.all(
+      rows.map(async (row) => {
+        const id = String(row.id),
+          path = String(row.path);
+        const job = store.claim(id, now);
+        if (!job) return;
+        let stage = 'input';
+        try {
+          const source = await branch(path, id);
+          if (Math.floor((await stat(path)).mtimeMs) !== job.version)
+            throw Error('Session changed before extraction');
+          const activity = lastActivity(source.entries) ?? source.createdAt ?? job.version;
+          const eligible = source.entries.some(
+            (e) => e.type === 'message' && e.message?.role === 'user' && userText(e)
+          );
+          if (!eligible || day(activity) < store.cutoff(10) || activity > now - 6 * HOUR) {
+            store.db
+              .prepare(
+                'UPDATE sessions SET activity=?,processed=CASE WHEN ? THEN version ELSE processed END,owner=NULL,expires=0 WHERE owner=?'
+              )
+              .run(activity, Number(!eligible), job.token);
+            return;
+          }
+          if (
+            !store.db
+              .prepare('UPDATE sessions SET activity=? WHERE owner=? AND expires>?')
+              .run(activity, job.token, Date.now()).changes
+          )
+            return;
+          const text = select(source.entries, budget(t));
+          stage = 'request';
+          const value = await extract(t, text);
+          stage = 'store';
+          if (Math.floor((await stat(path)).mtimeMs) !== job.version)
+            throw Error('Session changed during extraction');
+          store.finish(job, value, Date.now(), source);
+        } catch (e) {
+          if (t.signal?.aborted || e instanceof QuotaStop)
+            store.db.prepare('UPDATE sessions SET owner=NULL,expires=0 WHERE owner=?').run(job.token);
+          else store.fail(job, Date.now(), failureCode(stage, e));
+        }
+      })
+    );
+  }
+  const t = targets.consolidation;
+  if (t && !t.signal?.aborted && !t.quota?.stopped) await run(store, Date.now(), (w) => integrate(t, w));
+}
