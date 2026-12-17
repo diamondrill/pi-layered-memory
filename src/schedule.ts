@@ -129,7 +129,7 @@ export async function schedule(
       .all(current, now, now, store.cutoff(10), now - 6 * HOUR);
     if (t.signal?.aborted) return;
     if (rows.length && t.quota && !(await t.quota.check(t.model))) return;
-    await Promise.all(
+    const results = await Promise.allSettled(
       rows.map(async (row) => {
         const id = String(row.id),
           path = String(row.path);
@@ -171,7 +171,11 @@ export async function schedule(
           else store.fail(job, Date.now(), failureCode(stage, e));
         }
       })
-    ).finally(usage.save);
+    );
+    usage.save();
+    const failed = results.filter((result) => result.status === 'rejected');
+    if (failed.length === 1) throw failed[0].reason;
+    if (failed.length > 1) throw new AggregateError(failed.map((result) => result.reason), 'Extraction batch failed');
   }
   const t = targets.consolidation;
   if (t && !t.signal?.aborted && !t.quota?.stopped) {

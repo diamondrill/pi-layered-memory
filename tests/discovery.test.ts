@@ -87,12 +87,7 @@ test('oversized header fails before model work on the retry path', async (t) => 
   assert.equal(store.db.prepare('SELECT error FROM sessions').get()!.error, 'input:header_too_large');
 });
 const reply = (text: string) => ({ stopReason: 'stop', content: [{ type: 'text', text }] });
-test('a batch counts reported tokens once, including failed decoding but not idle checks', async (t) => {
-  let calls = 0;
-  const { path, store, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => ({
-    ...reply(++calls === 1 ? 'invalid' : '{"rollout_summary":"","rollout_slug":""}'),
-    usage: { input: 11, output: 7, reasoning: 2, cacheRead: 3, cacheWrite: 5 },
-  }));
+function addSecondSession(path: string) {
   const second = path.replace(name, actual);
   const stamp = statSync(path).mtime;
   writeFileSync(second, JSON.stringify({ type: 'session', id: actual }) + '\n' +
@@ -100,6 +95,45 @@ test('a batch counts reported tokens once, including failed decoding but not idl
       role: 'user', content: 'second', timestamp: stamp.getTime(),
     } }) + '\n');
   utimesSync(second, stamp, stamp);
+}
+
+test('a failed lease update waits for the other request before saving usage and rejecting', { timeout: 5000 }, async (t) => {
+  let start!: () => void, release!: () => void;
+  const both = new Promise<void>((resolve) => { start = resolve; });
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const { store, path, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), async () => {
+    const n = ++calls;
+    if (n === 2) start();
+    await both;
+    if (n === 2) await blocked;
+    return {
+      ...reply(n === 1 ? 'invalid' : '{"rollout_summary":"","rollout_slug":""}'),
+      usage: { input: n * 10, output: 2, cacheRead: 0, cacheWrite: 0 },
+    };
+  });
+  addSecondSession(path);
+  store.db.exec(`CREATE TRIGGER fail_record BEFORE UPDATE OF attempts ON sessions
+    WHEN new.attempts > old.attempts BEGIN SELECT RAISE(ABORT,'record failed'); END;`);
+  const rows = () => store.db.prepare('SELECT input,output FROM token_usage').all();
+  let settled = false;
+  const task = assert.rejects(dispatch().finally(() => { settled = true; }), /record failed/);
+  await both;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const early = { settled, records: rows().length };
+  release();
+  await task;
+  assert.deepEqual(early, { settled: false, records: 0 });
+  assert.deepEqual(rows().map((r) => ({ ...r })), [{ input: 30, output: 4 }]);
+});
+
+test('a batch counts reported tokens once, including failed decoding but not idle checks', async (t) => {
+  let calls = 0;
+  const { path, store, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => ({
+    ...reply(++calls === 1 ? 'invalid' : '{"rollout_summary":"","rollout_slug":""}'),
+    usage: { input: 11, output: 7, reasoning: 2, cacheRead: 3, cacheWrite: 5 },
+  }));
+  addSecondSession(path);
   await dispatch();
   await dispatch();
   assert.equal(calls, 2);
