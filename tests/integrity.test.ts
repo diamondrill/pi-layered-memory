@@ -20,13 +20,7 @@ function fixture(t: test.TestContext) {
   });
   return { root, db, now };
 }
-test('explicit changes survive invalid writes and publish without a formatted receipt', async (t) => {
-  const { root, db, now } = fixture(t);
-  db.note('one', 'x'.repeat(1000), 'forget');
-  assert.equal(db.pending()[0].body.length, 1000);
-  db.note('two', 'Use metric units.', 'remember');
-  assert.match(sections(db).memory_changes, /forget: x/);
-  assert.throws(() => db.note('secret', 'API_KEY=test-123456789', 'remember'));
+async function offlineWorker(root: string) {
   const runtime = await ModelRuntime.create({
     authPath: join(root, 'auth.json'),
     modelsPath: null,
@@ -40,6 +34,17 @@ test('explicit changes survive invalid writes and publish without a formatted re
     model: provider.getModel(),
     thinking: 'low' as const,
   };
+  return { provider, target };
+}
+
+test('explicit changes survive invalid writes and publish without a formatted receipt', async (t) => {
+  const { root, db, now } = fixture(t);
+  db.note('one', 'x'.repeat(1000), 'forget');
+  assert.equal(db.pending()[0].body.length, 1000);
+  db.note('two', 'Use metric units.', 'remember');
+  assert.match(sections(db).memory_changes, /forget: x/);
+  assert.throws(() => db.note('secret', 'API_KEY=test-123456789', 'remember'));
+  const { provider, target } = await offlineWorker(root);
   for (let i = 0; i < 2; i++) {
     const code =
       'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:' +
@@ -62,6 +67,38 @@ test('explicit changes survive invalid writes and publish without a formatted re
     }
   }
 });
+test('headings inside fenced and indented code cannot satisfy core publication checks', async (t) => {
+  const { root, db, now } = fixture(t);
+  db.note('pending', 'Keep this tip.', 'remember');
+  const { provider, target } = await offlineWorker(root);
+  let time = now;
+  const submit = (text: string) => {
+    const code = `await tools.inspect_memory({id:"diff"});
+      return await tools.update_memory({id:"core",text:${JSON.stringify(text)}});`;
+    provider.setResponses([
+      fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage('done'),
+    ]);
+    time += 2 * HOUR;
+    return run(db, time, (w) => integrate(target, w));
+  };
+  for (const fake of [
+    '```md\n## General Tips\n```',
+    '   ~~~~md\n~~~\n## General Tips\n~~~~',
+    '```\n~~~\n## General Tips',
+    '    ## General Tips',
+    ' \t## General Tips',
+  ]) {
+    await assert.rejects(submit(core('').replace('## General Tips', fake)), /Unresolved draft write/);
+    assert.equal(db.pending().length, 1);
+    assert.equal(db.current().commit, '');
+  }
+  const valid = '~~~md\n## Example\n~~~~  \n' + core('Keep this tip.').replace('## General', '   ## General');
+  await submit(valid.replaceAll('\n', '\r\n'));
+  assert.equal(db.pending().length, 0);
+  assert.match(db.current().core, /Keep this tip/);
+});
+
 test('large topics and directories remain searchable without scheduling a review', async (t) => {
   const { db, now } = fixture(t);
   db.note('first', 'build');

@@ -107,9 +107,20 @@ export async function integrate(target: Target, work: Work) {
   }
 }
 function checkCore(text: string | null) {
-  const lines = new Set(text?.split('\n').map((line) => line.trim()));
-  if (!['## User Profile', '## User preferences', '## General Tips'].every((h) => lines.has(h)))
-    throw Error('Missing core headings');
+  const missing = new Set(['## User Profile', '## User preferences', '## General Tips']);
+  let fence = '';
+  for (const line of text?.split(/\r\n?|\n/) ?? []) {
+    if (/^(?: {4}| {0,3}\t)/.test(line)) continue;
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
+    } else if (marker) {
+      if (marker[1][0] === '~' || !marker[2].includes('`')) fence = marker[1];
+    } else {
+      missing.delete(line.replace(/^ {0,3}/, '').trimEnd());
+    }
+  }
+  if (missing.size) throw Error('Missing core headings');
 }
 async function sessionRun(cwd: string, t: Target, w: Work) {
   const runtime = await ModelRuntime.create({
