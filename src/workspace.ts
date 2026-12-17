@@ -295,9 +295,9 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       if (
         !db
           .prepare(
-            `UPDATE publication SET snapshot=?,success=?,retry=0,error=NULL,owner=NULL,expires=0 WHERE owner=? AND expires>?`
+            `UPDATE publication SET snapshot=?,success=coalesce(?,success),retry=0,error=NULL,owner=NULL,expires=0 WHERE owner=? AND expires>?`
           )
-          .run(JSON.stringify(next), t, token, t).changes
+          .run(JSON.stringify(next), unchanged ? null : t, token, t).changes
       )
         throw new LostOwnership();
     });

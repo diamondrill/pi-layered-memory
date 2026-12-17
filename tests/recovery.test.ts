@@ -141,13 +141,16 @@ test('lost backing files regenerate from SQLite without feeding old material as 
   const { s, now, save, repo } = fixture(t);
   save('a', now);
   await run(s, now, async (w) => w.write('core', 'old'));
+  const success = () => s.db.prepare('SELECT success FROM publication').get()!.success;
+  const publishedAt = success();
   const dir = join(repo, s.current().commit);
   rmSync(dir, { recursive: true });
   await run(s, now + 7 * HOUR, async () => assert.fail('same input'));
   assert.equal(readFileSync(join(repo, s.current().commit, 'memory_summary.md'), 'utf8'), 'old');
+  assert.equal(success(), publishedAt);
   writeFileSync(join(repo, s.current().commit, 'memory_summary.md'), 'tampered');
   s.note('later', 'remember: new');
-  await run(s, now + 14 * HOUR, async (w) => {
+  await run(s, now + 7 * HOUR + 1000, async (w) => {
     assert.equal(w.read('core'), 'old');
     assert.doesNotMatch(w.diff, /tampered/);
     w.write('core', 'new');
