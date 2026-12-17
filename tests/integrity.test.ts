@@ -67,49 +67,26 @@ test('explicit changes survive invalid writes and publish without a formatted re
     }
   }
 });
-test('headings inside fenced and indented code cannot satisfy core publication checks', async (t) => {
+test('core validation checks exact trimmed lines without interpreting Markdown', async (t) => {
   const { root, db, now } = fixture(t);
   db.note('pending', 'Keep this tip.', 'remember');
   const { provider, target } = await offlineWorker(root);
-  let time = now;
-  const submit = (text: string) => {
+  const submit = (text: string, time: number) => {
     const code = `await tools.inspect_memory({id:"diff"});
       return await tools.update_memory({id:"core",text:${JSON.stringify(text)}});`;
     provider.setResponses([
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('done'),
     ]);
-    time += 2 * HOUR;
     return run(db, time, (w) => integrate(target, w));
   };
-  for (const fake of [
-    '```md\n## General Tips\n```',
-    '   ~~~~md\n~~~\n## General Tips\n~~~~',
-    '```\n~~~\n## General Tips',
-    '    ## General Tips',
-    ' \t## General Tips',
-    '- ```\n  ## General Tips\n  ```',
-    '```\n```\u00a0\n## General Tips',
-    '1. ~~~md\n   ## General Tips\n   ~~~',
-    '- Example\n\n  ```\n  ## General Tips\n  ```',
-  ]) {
-    await assert.rejects(submit(core('').replace('## General Tips', fake)), /Unresolved draft write/);
-    assert.equal(db.pending().length, 1);
-    assert.equal(db.current().commit, '');
-  }
-  const valid = [
-    '~~~md\n## Example\n~~~~ \t',
-    '   ## User Profile',
-    '- ```\n  ## Example\n  ```',
-    '-\t```',
-    '  ## User preferences',
-    '1. ~~~md\n   content',
-    '## General Tips',
-    'Keep this tip.',
-  ].join('\n');
-  await submit(valid.replaceAll('\n', '\r\n'));
+  await assert.rejects(submit(core('').replace('## General Tips', '## General Tips extra'), now), /Unresolved draft write/);
+  assert.equal(db.pending().length, 1);
+  assert.equal(db.current().commit, '');
+  const valid = '    ## User Profile\r\n## User preferences\t\r\n~~~\r\n## General Tips\r\n~~~\r\nKeep this tip.';
+  await submit(valid, now + 2 * HOUR);
   assert.equal(db.pending().length, 0);
-  assert.match(db.current().core, /Keep this tip/);
+  assert.equal(db.current().core, valid);
 });
 
 test('large topics and directories remain searchable without scheduling a review', async (t) => {
