@@ -88,12 +88,25 @@ test('headings inside fenced and indented code cannot satisfy core publication c
     '```\n~~~\n## General Tips',
     '    ## General Tips',
     ' \t## General Tips',
+    '- ```\n  ## General Tips\n  ```',
+    '```\n```\u00a0\n## General Tips',
+    '1. ~~~md\n   ## General Tips\n   ~~~',
+    '- Example\n\n  ```\n  ## General Tips\n  ```',
   ]) {
     await assert.rejects(submit(core('').replace('## General Tips', fake)), /Unresolved draft write/);
     assert.equal(db.pending().length, 1);
     assert.equal(db.current().commit, '');
   }
-  const valid = '~~~md\n## Example\n~~~~  \n' + core('Keep this tip.').replace('## General', '   ## General');
+  const valid = [
+    '~~~md\n## Example\n~~~~ \t',
+    '   ## User Profile',
+    '- ```\n  ## Example\n  ```',
+    '-\t```',
+    '  ## User preferences',
+    '1. ~~~md\n   content',
+    '## General Tips',
+    'Keep this tip.',
+  ].join('\n');
   await submit(valid.replaceAll('\n', '\r\n'));
   assert.equal(db.pending().length, 0);
   assert.match(db.current().core, /Keep this tip/);

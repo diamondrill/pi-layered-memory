@@ -109,16 +109,30 @@ export async function integrate(target: Target, work: Work) {
 function checkCore(text: string | null) {
   const missing = new Set(['## User Profile', '## User preferences', '## General Tips']);
   let fence = '';
+  let listIndent = 0;
   for (const line of text?.split(/\r\n?|\n/) ?? []) {
-    if (/^(?: {4}| {0,3}\t)/.test(line)) continue;
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (/^[ \t]*$|^(?: {4}| {0,3}\t)/.test(line)) continue;
+    const content = line.replace(/^ {0,3}/, '');
     if (fence) {
-      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
-    } else if (marker) {
-      if (marker[1][0] === '~' || !marker[2].includes('`')) fence = marker[1];
-    } else {
-      missing.delete(line.replace(/^ {0,3}/, '').trimEnd());
+      const closing = /^(`{3,}|~{3,})[ \t]*$/.exec(content);
+      if (closing?.[1].startsWith(fence)) fence = '';
+      continue;
     }
+
+    // Skip list continuations as a unit: a nested fence cannot outlive its list item.
+    if (listIndent && line.length - content.length >= listIndent) continue;
+    const item = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/.exec(line);
+    if (item) {
+      const start = item[1].length;
+      let column = start;
+      for (const space of item[2]) column += space === '\t' ? 4 - (column % 4) : 1;
+      listIndent = column > start && column <= start + 4 ? column : start + 1;
+      continue;
+    }
+    listIndent = 0;
+    const marker = /^(`{3,}|~{3,})/.exec(content)?.[1];
+    if (marker && (marker[0] === '~' || !content.slice(marker.length).includes('`'))) fence = marker;
+    else missing.delete(content.trimEnd());
   }
   if (missing.size) throw Error('Missing core headings');
 }
