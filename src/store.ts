@@ -63,7 +63,7 @@ export class Store {
         wait INTEGER,done INTEGER);
       CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY,source TEXT UNIQUE,body TEXT,applied INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS publication(id INTEGER PRIMARY KEY,snapshot TEXT,owner TEXT,expires INTEGER DEFAULT 0,
-        success INTEGER,retry INTEGER DEFAULT 0,error TEXT,triggered INTEGER DEFAULT 0);
+        success INTEGER,retry INTEGER DEFAULT 0,error TEXT);
       INSERT OR IGNORE INTO publication(id) VALUES(1);`);
     this.tx(() => {
       for (const table of ['sessions', 'summaries']) {
@@ -180,12 +180,8 @@ export class Store {
   begin(now: number) {
     return this.tx(() => {
       const row = this.db.prepare('SELECT * FROM publication WHERE id=1').get()!;
-      const notes = this.pending(),
-        last = notes.at(-1)?.id ?? 0;
-      const urgent =
-        last > 0 &&
-        (last > Number(row.triggered) || row.error !== null) &&
-        notes.reduce((n, x) => n + Buffer.byteLength(x.body), 0) >= 4000;
+      const notes = this.pending();
+      const urgent = notes.reduce((n, x) => n + Buffer.byteLength(x.body), 0) >= 4000;
       if (
         Number(row.expires) > now ||
         Number(row.retry) > now ||
@@ -194,8 +190,8 @@ export class Store {
         return;
       const token = randomUUID();
       this.db
-        .prepare('UPDATE publication SET owner=?,expires=?,triggered=? WHERE id=1')
-        .run(token, now + HOUR, urgent ? last : row.triggered);
+        .prepare('UPDATE publication SET owner=?,expires=? WHERE id=1')
+        .run(token, now + HOUR);
       return { token, notes, base: this.current() };
     });
   }

@@ -199,6 +199,21 @@ test('reject missing or invented source pointers even when text looks valid', ()
   assert.ok(decode(data('ok [msg:ab12cd34]'), input));
 });
 
+test('pending notes can retry after a crashed claim expires during cooldown', (t) => {
+  const { a, now } = fixture(t);
+  a.db.prepare('UPDATE publication SET success=?').run(now);
+  for (let i = 0; i < 4; i++) a.note('n' + i, 'x'.repeat(1000), 'remember');
+  const claim = a.begin(now)!;
+  assert.equal(claim.notes.length, 4);
+  assert.equal(a.begin(now + HOUR - 1), undefined);
+  a.db.prepare('UPDATE publication SET retry=?').run(now + HOUR + 1000);
+  assert.equal(a.begin(now + HOUR), undefined);
+  const next = a.begin(now + HOUR + 1000)!;
+  assert.ok(next);
+  assert.notEqual(next.token, claim.token);
+  assert.deepEqual(next.notes, claim.notes);
+});
+
 test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes only summary', async (t) => {
   const { a, now, ready, seed } = fixture(t);
   ready('a');

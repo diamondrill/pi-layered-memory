@@ -23,6 +23,7 @@ test('reopen a pre-usage database and upgrade legacy core on the first successfu
     old.note('legacy-note', 'Retain the tip');
     old.db.prepare('UPDATE publication SET snapshot=?').run(JSON.stringify(legacy));
     old.db.exec(`
+      ALTER TABLE publication ADD COLUMN triggered INTEGER DEFAULT 100;
       DROP TABLE token_usage;
       ALTER TABLE sessions DROP COLUMN activity;
       ALTER TABLE summaries DROP COLUMN activity;
