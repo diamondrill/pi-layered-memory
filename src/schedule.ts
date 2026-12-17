@@ -90,9 +90,11 @@ export async function discover(store: Store, root: string, current: string, now:
   });
 }
 function tokenUsage(store: Store, stage: 'extraction' | 'consolidation', model: Target['model']) {
+  let reported = false;
   let input = 0, output = 0, read = 0, write = 0, reasoning: number | null = null;
   return {
     add(usage: Usage) {
+      reported = true;
       input += usage.input;
       output += usage.output;
       read += usage.cacheRead;
@@ -100,7 +102,7 @@ function tokenUsage(store: Store, stage: 'extraction' | 'consolidation', model: 
       if (usage.reasoning !== undefined) reasoning = (reasoning ?? 0) + usage.reasoning;
     },
     save() {
-      if (!input && !output && !read && !write) return;
+      if (!reported) return;
       store.db.prepare(
         'INSERT INTO token_usage(time,stage,provider,model,input,output,cache_read,cache_write,reasoning) VALUES(?,?,?,?,?,?,?,?,?)'
       ).run(Date.now(), stage, model.provider, model.id, input, output, read, write, reasoning);

@@ -47,6 +47,7 @@ function setup(t: test.TestContext, header: string, result: () => unknown) {
     store,
     now,
     path,
+    target,
     dispatch: (id = 'active') => schedule(store, sessions, id, { extraction: target }, now),
   };
 }
@@ -87,6 +88,35 @@ test('oversized header fails before model work on the retry path', async (t) => 
   assert.equal(store.db.prepare('SELECT error FROM sessions').get()!.error, 'input:header_too_large');
 });
 const reply = (text: string) => ({ stopReason: 'stop', content: [{ type: 'text', text }] });
+test('explicit zero usage is a measurement; missing usage and idle checks are not', async (t) => {
+  for (const reported of [false, true]) {
+    const { store, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => ({
+      ...reply('{"rollout_summary":"","rollout_slug":""}'),
+      usage: reported ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 } : undefined,
+    }));
+    await dispatch();
+    await dispatch();
+    const rows = store.db.prepare('SELECT input,output,cache_read,cache_write,reasoning FROM token_usage').all();
+    assert.deepEqual(rows.map((row) => Object.values(row)), reported ? [[0, 0, 0, 0, 0]] : []);
+  }
+});
+
+test('cancellation after a response records known usage without publishing or charging an attempt', async (t) => {
+  const controller = new AbortController();
+  const { store, target, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => {
+    controller.abort();
+    return { stopReason: 'aborted', usage: { input: 13, output: 2, cacheRead: 1, cacheWrite: 0 } };
+  });
+  target.signal = controller.signal;
+  await dispatch();
+  await dispatch();
+  const rows = store.db.prepare('SELECT input,output,cache_read FROM token_usage').all();
+  assert.deepEqual(rows.map((row) => Object.values(row)), [[13, 2, 1]]);
+  const session = store.db.prepare('SELECT owner,attempts,processed FROM sessions').get()!;
+  assert.deepEqual({ ...session }, { owner: null, attempts: 0, processed: null });
+  assert.equal(store.searchable(60).length, 0);
+});
+
 function addSecondSession(path: string) {
   const second = path.replace(name, actual);
   const stamp = statSync(path).mtime;
