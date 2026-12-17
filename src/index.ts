@@ -8,6 +8,7 @@ import { config, target, initializeConfig } from './config.ts';
 import { original, recall, sections } from './recall.ts';
 import { failureCode } from './failure.ts';
 import { schedule } from './schedule.ts';
+import { LostOwnership } from './workspace.ts';
 import { requestTimeouts } from './models.ts';
 
 export default function memory(pi: ExtensionAPI) {
@@ -80,7 +81,7 @@ export default function memory(pi: ExtensionAPI) {
         );
       })
       .catch((error) => {
-        if (error instanceof Error && error.message === 'Expired ownership') return;
+        if (error instanceof LostOwnership) return;
         db.db
           .prepare('UPDATE publication SET error=? WHERE id=1 AND owner IS NULL AND retry<=?')
           .run(failureCode('background', error), Date.now());

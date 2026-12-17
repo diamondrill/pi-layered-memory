@@ -29,6 +29,12 @@ export function describe(id: string, text: string) {
     throw Error('Invalid topic metadata');
   return `${id}: ${f.description}`;
 }
+export class LostOwnership extends Error {
+  constructor(cause?: unknown) {
+    super('Expired ownership', { cause });
+  }
+}
+
 export type Work = {
   signal: AbortSignal;
   inputs: string[];
@@ -126,7 +132,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       const renewed = db
         .prepare('UPDATE publication SET expires=? WHERE owner=? AND expires>?')
         .run(time + HOUR, token, time).changes;
-      if (!renewed) lease.abort(new Error('Expired ownership'));
+      if (!renewed) lease.abort(new LostOwnership());
     } catch (error) {
       lease.abort(error);
     }
@@ -147,7 +153,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       )
         continue;
       if (!db.prepare('SELECT 1 FROM publication WHERE owner=? AND expires>?').get(token, clock()))
-        throw Error('Expired ownership');
+        throw new LostOwnership();
       rmSync(join(repo, name), { recursive: true, force: true });
     }
     const unchanged =
@@ -293,14 +299,17 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
           )
           .run(JSON.stringify(next), t, token, t).changes
       )
-        throw Error('Expired ownership');
+        throw new LostOwnership();
     });
     cwd = undefined;
     if (base.commit) rmSync(join(repo, base.commit), { recursive: true, force: true });
   } catch (e) {
     const skipped = e instanceof QuotaStop || (e instanceof DOMException && e.name === 'AbortError');
-    db.prepare('UPDATE publication SET owner=NULL,expires=0,error=?,retry=? WHERE owner=?')
-      .run(failureCode('consolidation', e), skipped ? 0 : clock() + HOUR, token);
+    const released = db
+      .prepare('UPDATE publication SET owner=NULL,expires=0,error=?,retry=? WHERE owner=?')
+      .run(failureCode('consolidation', e), skipped ? 0 : clock() + HOUR, token).changes;
+    // A successor may have finished before our first heartbeat detected takeover.
+    if (!released) throw new LostOwnership(e);
     throw e;
   } finally {
     clearInterval(heartbeat);
