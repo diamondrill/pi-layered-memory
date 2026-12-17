@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { offlineWorker } from './offline.ts';
 import { core } from './core.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,15 +37,8 @@ test('schedule records the completed response once when the next consolidation r
   db.note('cancel', 'Keep this pending.', 'remember');
   const before = db.current();
   const pending = db.pending();
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'models'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'offline', contextWindow: 128000 }] });
-  runtime.registerNativeProvider(provider.provider);
-  const registry = new ModelRegistry(runtime);
+  const { target } = await offlineWorker(root);
+  const { registry } = target;
   const controller = new AbortController();
   const code = `await tools.inspect_memory({id:"diff"});
     return await tools.update_memory({id:"core",text:${JSON.stringify(core('Draft only'))}});`;
@@ -65,12 +59,7 @@ test('schedule records the completed response once when the next consolidation r
     stream.end();
     return stream;
   });
-  const consolidation = {
-    registry,
-    model: provider.getModel(),
-    thinking: 'low' as const,
-    signal: controller.signal,
-  };
+  const consolidation = { ...target, signal: controller.signal };
   await assert.rejects(schedule(db, root, 'active', { consolidation }, Date.now()), { name: 'AbortError' });
   assert.equal(calls, 2);
   assert.ok(draftSaved);
@@ -157,14 +146,7 @@ test('losing a consolidation lease cancels the SDK worker and preserves pending 
     db.db.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'catalog'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'test', contextWindow: 128000 }] });
-  runtime.registerNativeProvider(provider.provider);
+  const { provider, target } = await offlineWorker(root);
   const interval = globalThis.setInterval;
   let heartbeat: (() => void) | undefined;
   t.mock.method(globalThis, 'setInterval', (fn: () => void, ms: number, ...args: unknown[]) => {
@@ -179,12 +161,7 @@ test('losing a consolidation lease cancels the SDK worker and preserves pending 
     },
   ]);
   db.note('deadline', 'pending', 'correct');
-  await assert.rejects(
-    run(db, Date.now(), (w) =>
-      integrate({ registry: new ModelRegistry(runtime), model: provider.getModel(), thinking: 'low' }, w)
-    ),
-    /Expired ownership/
-  );
+  await assert.rejects(run(db, Date.now(), (w) => integrate(target, w)), /Expired ownership/);
   assert.ok(heartbeat);
   assert.equal(db.pending().length, 1);
   assert.equal(db.current().commit, '');

@@ -4,8 +4,8 @@ import { core } from './core.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { fauxProvider, fauxToolCall, fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { offlineWorker } from './offline.ts';
+import { fauxToolCall, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Store, HOUR } from '../src/store.ts';
 import { integrate } from '../src/models.ts';
 import { run, renderDiff } from '../src/workspace.ts';
@@ -20,23 +20,6 @@ function fixture(t: test.TestContext) {
   });
   return { root, db, now };
 }
-async function offlineWorker(root: string) {
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'models'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'offline', contextWindow: 128000 }] });
-  runtime.registerNativeProvider(provider.provider);
-  const target = {
-    registry: new ModelRegistry(runtime),
-    model: provider.getModel(),
-    thinking: 'low' as const,
-  };
-  return { provider, target };
-}
-
 test('missing core preserves pending notes and a valid draft can publish after an invalid topic ID', async (t) => {
   const { root, db, now } = fixture(t);
   db.note('one', 'x'.repeat(1000), 'forget');
@@ -133,19 +116,7 @@ test('inspect the diff first and read the full material inside Codemode', async 
     db.observe('s' + i, 'path', now - 8 * HOUR);
     db.finish(db.claim('s' + i, now)!, { slug: 'ok', summary: '测'.repeat(1000) + 'x'.repeat(5000) }, now);
   }
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'models'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'fixture' }] });
-  runtime.registerNativeProvider(provider.provider);
-  const target = {
-    registry: new ModelRegistry(runtime),
-    model: provider.getModel(),
-    thinking: 'low' as const,
-  };
+  const { provider, target } = await offlineWorker(root);
   const respond = (code: string) =>
     provider.setResponses([
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
