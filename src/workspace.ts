@@ -37,10 +37,8 @@ export class LostOwnership extends Error {
 
 export type Work = {
   signal: AbortSignal;
-  inputs: string[];
   startedAt: number;
   directory: string;
-  diff: string;
   read: (id: string) => string;
   write: (id: string, text: string | null) => void;
 };
@@ -244,9 +242,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       await agent({
         signal: lease.signal,
         directory: dir,
-        inputs: changes.map((r) => r.id),
         startedAt: now,
-        diff,
         read,
         write(id, text) {
           if (text && redact(text) !== text) throw Error('Do not store credentials');

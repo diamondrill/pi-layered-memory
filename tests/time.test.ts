@@ -67,7 +67,7 @@ test('Shanghai midnight: a late write, fallback timestamp, session header and pu
       'late=2026-12-09T00:01:02.000+08:00',
     ]) {
       assert.ok(text.includes(stamp), stamp);
-      assert.ok(w.diff.includes(stamp), stamp);
+      assert.ok(w.read('diff').includes(stamp), stamp);
     }
     assert.equal(recall(db, 'memory_read', { id: 'summary:sid' }), text);
     assert.ok(!text.includes('2026-12-14'));

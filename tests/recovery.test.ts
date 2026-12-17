@@ -152,7 +152,7 @@ test('lost backing files regenerate from SQLite without feeding old material as 
   s.note('later', 'remember: new');
   await run(s, now + 7 * HOUR + 1000, async (w) => {
     assert.equal(w.read('core'), 'old');
-    assert.doesNotMatch(w.diff, /tampered/);
+    assert.doesNotMatch(w.read('diff'), /tampered/);
     w.write('core', 'new');
   });
   assert.equal(s.current().core, 'new');
@@ -184,9 +184,10 @@ test('old batch and isolation flags cannot exclude pending updates from a full w
   const { s, now, save } = fixture(t);
   for (let n = 0; n < 257; n++) save('r' + String(n).padStart(3, '0'), now);
   await run(s, now, async (w) => {
-    assert.equal(w.inputs.length, 256);
     w.write('core', 'initial');
   });
+  assert.equal(Object.keys(s.current().inputs).length, 256);
+  assert.deepEqual(s.searchable(60).filter((r) => r.done === null).map((r) => r.id), ['r256']);
   const later = now + 8 * HOUR;
   save('r005', later, 'second');
   save('r006', later, 'third');
@@ -195,9 +196,10 @@ test('old batch and isolation flags cannot exclude pending updates from a full w
   );
   s.db.exec("UPDATE publication SET batch=1; UPDATE summaries SET strikes=3 WHERE id='r005'");
   await run(s, later, async (w) => {
-    assert.deepEqual(w.inputs, ['r256', 'r005', 'r006']);
-    assert.match(w.diff, /second/);
-    assert.match(w.diff, /third/);
+    assert.ok(w.read('diff').includes('- added rollout_summaries/r256.md'));
+    for (const id of ['r005', 'r006']) assert.ok(w.read('diff').includes('- modified rollout_summaries/' + id + '.md'));
+    assert.match(w.read('diff'), /second/);
+    assert.match(w.read('diff'), /third/);
   });
   assert.equal(Object.keys(s.current().inputs).length, 256);
 });
@@ -215,9 +217,9 @@ test('a new summary clears idle failure backoff but never bypasses successful co
   assert.equal(s.begin(now + 1000), undefined);
   save('b', now + 2000);
   await run(s, now + 3000, async (w) => {
-    assert.deepEqual(w.inputs, ['a', 'b']);
     w.write('core', 'note');
   });
+  assert.deepEqual(Object.keys(s.current().inputs).sort(), ['a', 'b']);
   assert.equal(s.pending().length, 0);
   save('c', now + 4000);
   assert.equal(s.begin(now + 5000), undefined);
@@ -236,8 +238,8 @@ test('repeated failures never quarantine a single version or separate it from no
     );
   }
   await run(s, now + 8 * HOUR, async (w) => {
-    assert.deepEqual(w.inputs, ['a']);
     w.write('core', 'note');
   });
+  assert.deepEqual(Object.keys(s.current().inputs), ['a']);
   assert.equal(s.pending().length, 0);
 });

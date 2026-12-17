@@ -173,8 +173,8 @@ test('inspect the diff first and read the full material inside Codemode', async 
     return await tools.update_memory({id:"core",text:${JSON.stringify(core('reviewed'))}});
   `);
   await run(db, now + 6 * HOUR, (w) => {
-    assert.ok(w.diff.length > 16000);
-    assert.ok(w.diff.includes('- added rollout_summaries/s3.md'));
+    assert.ok(w.read('diff').length > 16000);
+    assert.ok(w.read('diff').includes('- added rollout_summaries/s3.md'));
     return integrate(target, w);
   });
   assert.equal(db.current().core, core('reviewed'));

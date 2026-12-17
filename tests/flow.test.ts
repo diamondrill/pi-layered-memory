@@ -166,9 +166,9 @@ test('publication, late note, cooldown and rollback across instances', async (t)
   a.note('first', 'prefer Chinese');
   assert.match(JSON.stringify(sections(b)), /prefer Chinese/);
   await run(a, now, async (w) => {
-    assert.match(w.diff, /experience a/);
+    assert.match(w.read('diff'), /experience a/);
     const stamp = new Date(now - 7 * HOUR).toISOString();
-    assert.ok(w.diff.includes(stamp));
+    assert.ok(w.read('diff').includes(stamp));
     assert.ok(w.read('summary:a').includes(stamp));
     w.write('core', 'new preference');
     w.write('study', '---\nname: study\ndescription: lessons\n---\nbody');
@@ -228,8 +228,8 @@ test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes o
   seed('a', now);
   a.finish(a.claim('a', now + 7 * HOUR)!, null, now + 7 * HOUR);
   await run(a, now + 7 * HOUR, async (w) => {
-    assert.ok(w.diff.includes('- deleted rollout_summaries/a.md'));
-    assert.match(w.diff, /deleted file/);
+    assert.ok(w.read('diff').includes('- deleted rollout_summaries/a.md'));
+    assert.match(w.read('diff'), /deleted file/);
     assert.equal(w.read('core'), 'corrected');
   });
   assert.equal(a.searchable(60).length, 0);
@@ -243,15 +243,14 @@ test('timeouts preserve the entire pending batch and do not isolate summaries', 
   for (let i = 0; i < 5; i++) {
     await assert.rejects(
       run(a, now + i * (HOUR + 10000), async (w) => {
-        counts.push(w.inputs.length);
+        counts.push(w.read('diff').match(/^- added rollout_summaries\//gm)?.length ?? 0);
         throw new DOMException('exceeded', 'TimeoutError');
       })
     );
   }
   assert.deepEqual(counts, [4, 4, 4, 4, 4]);
   await run(a, now + 5 * (HOUR + 10000), async (w) => {
-    assert.ok(w.inputs.length > 0);
-    assert.ok(w.inputs.includes('a'));
+    assert.ok(w.read('diff').includes('- added rollout_summaries/a.md'));
     w.write('core', 'others');
   });
   assert.equal(a.searchable(60).length, 4);
@@ -259,7 +258,7 @@ test('timeouts preserve the entire pending batch and do not isolate summaries', 
   const updated = now + 13 * HOUR;
   a.finish(a.claim('a', updated)!, { slug: 'revised', summary: 'replacement' }, updated);
   await run(a, updated, async (w) => {
-    assert.ok(w.inputs.includes('a'));
+    assert.ok(w.read('diff').includes('- modified rollout_summaries/a.md'));
     assert.match(w.read('summary:a'), /replacement/);
   });
   assert.equal(a.searchable(60).find((r) => r.id === 'a')!.version, now + 5 * HOUR);
