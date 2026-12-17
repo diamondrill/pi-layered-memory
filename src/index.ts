@@ -8,6 +8,7 @@ import { config, target, initializeConfig } from './config.ts';
 import { original, recall, sections } from './recall.ts';
 import { failureCode } from './failure.ts';
 import { schedule } from './schedule.ts';
+import { LostOwnership } from './workspace.ts';
 import { requestTimeouts } from './models.ts';
 
 export default function memory(pi: ExtensionAPI) {
@@ -19,10 +20,12 @@ export default function memory(pi: ExtensionAPI) {
   const store = () => (db ??= new Store(root));
   let task: Promise<void> | undefined,
     urgent = false,
+    checked = false,
     reminded = false;
   let gitReady = false;
   let controller = new AbortController();
   pi.on('session_start', (event, ctx) => {
+    checked = false;
     if (controller.signal.aborted) controller = new AbortController();
     if (ctx.mode !== 'tui') return;
     initializeConfig(file);
@@ -61,7 +64,7 @@ export default function memory(pi: ExtensionAPI) {
         const signal = controller.signal;
         const guard = quota(db, ctx.modelRegistry, signal);
         const timeouts = requestTimeouts(SettingsManager.inMemory(pi.getSettings()));
-        function available(stage: typeof cfg.extraction) {
+        function available(stage: typeof cfg.consolidation) {
           const t = target(ctx, stage);
           return t && { ...t, signal, quota: guard, timeouts };
         }
@@ -70,6 +73,7 @@ export default function memory(pi: ExtensionAPI) {
           join(agentDir, 'sessions'),
           current,
           {
+            maxRolloutsPerStartup: cfg.extraction.maxRolloutsPerStartup,
             extraction: onlyNotes ? undefined : available(cfg.extraction),
             consolidation: available(cfg.consolidation),
           },
@@ -77,6 +81,7 @@ export default function memory(pi: ExtensionAPI) {
         );
       })
       .catch((error) => {
+        if (error instanceof LostOwnership) return;
         db.db
           .prepare('UPDATE publication SET error=? WHERE id=1 AND owner IS NULL AND retry<=?')
           .run(failureCode('background', error), Date.now());
@@ -98,6 +103,8 @@ export default function memory(pi: ExtensionAPI) {
     )
       return;
     store().active(Date.now());
+    if (checked) return;
+    checked = true;
     launch(ctx);
   });
   pi.on('before_agent_start', (e) => {

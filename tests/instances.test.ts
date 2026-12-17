@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { core } from './core.ts';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,7 +95,7 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
           if (c.messages.some((x) => x.role === 'toolResult')) return fauxAssistantMessage('done');
           return fauxAssistantMessage(
             fauxToolCall('codemode', {
-              code: 'const d=await tools.inspect_memory({id:"diff"}); if(!JSON.stringify(d).includes("item1")||!JSON.stringify(d).includes("item2"))throw Error("incomplete");return await tools.update_memory({id:"core",text:"two historical items"})',
+              code: `const d=await tools.inspect_memory({id:"diff"}); if(!JSON.stringify(d).includes("item1")||!JSON.stringify(d).includes("item2"))throw Error("incomplete");return await tools.update_memory({id:"core",text:${JSON.stringify(core('two historical items'))}})`,
             }),
             { stopReason: 'toolUse' }
           );
@@ -140,7 +141,7 @@ test('two persistent Pi agents: only two extractions, one publication, reinjecti
   for (let i = 0; i < 120 && !db.current().commit; i++) await delay(25);
   assert.deepEqual(extractions.sort(), ['1', '2']);
   assert.deepEqual(workers, [['codemode'], ['codemode']]);
-  assert.equal(db.current().core, 'two historical items');
+  assert.equal(db.current().core, core('two historical items'));
   assert.deepEqual(timeouts, Array.from({ length: 4 }, () => [37000, 7300, 0]));
   assert.ok(prompts.slice(0, 2).every((p) => !p.includes('two historical items')));
   const entry = a.sm.appendCompaction('fixture compaction', null, 9000);

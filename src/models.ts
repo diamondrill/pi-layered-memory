@@ -8,7 +8,7 @@ import {
   type ModelRegistry,
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, type Usage } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,6 +22,7 @@ export type Target = {
   model: NonNullable<ExtensionContext['model']>;
   thinking: 'low' | 'medium' | 'high';
   signal?: AbortSignal;
+  onUsage?: (usage: Usage) => void;
   quota?: ReturnType<typeof quota>;
   timeouts?: ReturnType<typeof requestTimeouts>;
 };
@@ -54,7 +55,6 @@ export function budget(t: Target) {
 export async function extract(t: Target, text: string) {
   t.signal?.throwIfAborted();
   await t.quota?.guard(t.model);
-  const timeout = AbortSignal.timeout(30 * 60000);
   const example = text.match(/^\[([\w-]{1,64}) user[ \]]/m)?.[1] ?? 'ID';
   let status = 0;
   const out = await t.registry
@@ -74,14 +74,14 @@ export async function extract(t: Target, text: string) {
           t.quota?.response(response, model);
         },
         maxTokens: Math.min(8192, t.model.maxTokens || 8192),
-        signal: t.signal ? AbortSignal.any([t.signal, timeout]) : timeout,
+        signal: t.signal,
       }
     )
     .result();
+  if (out.usage) t.onUsage?.(out.usage);
   t.signal?.throwIfAborted();
   if (t.quota?.stopped && out.stopReason !== 'stop') throw new QuotaStop();
   if (out.stopReason !== 'stop') {
-    timeout.throwIfAborted();
     if (status >= 400) throw Error('Extraction HTTP ' + status);
     throw Error('Extraction did not finish: ' + out.stopReason);
   }
@@ -95,14 +95,46 @@ export async function extract(t: Target, text: string) {
 }
 const instructions = readFileSync(new URL('../prompts/consolidate.md', import.meta.url), 'utf8');
 export async function integrate(target: Target, work: Work) {
-  target.signal?.throwIfAborted();
+  const signal = target.signal ? AbortSignal.any([target.signal, work.signal]) : work.signal;
+  signal.throwIfAborted();
   await target.quota?.guard(target.model);
+  signal.throwIfAborted();
   const cwd = mkdtempSync(join(work.directory, 'worker-'));
   try {
-    await sessionRun(cwd, target, work);
+    await sessionRun(cwd, { ...target, signal }, work);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+}
+function checkCore(text: string | null) {
+  const missing = new Set(['## User Profile', '## User preferences', '## General Tips']);
+  let fence = '';
+  let listIndent = 0;
+  for (const line of text?.split(/\r\n?|\n/) ?? []) {
+    if (/^[ \t]*$|^(?: {4}| {0,3}\t)/.test(line)) continue;
+    const content = line.replace(/^ {0,3}/, '');
+    if (fence) {
+      const closing = /^(`{3,}|~{3,})[ \t]*$/.exec(content);
+      if (closing?.[1].startsWith(fence)) fence = '';
+      continue;
+    }
+
+    // Skip list continuations as a unit: a nested fence cannot outlive its list item.
+    if (listIndent && line.length - content.length >= listIndent) continue;
+    const item = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/.exec(line);
+    if (item) {
+      const start = item[1].length;
+      let column = start;
+      for (const space of item[2]) column += space === '\t' ? 4 - (column % 4) : 1;
+      listIndent = column > start && column <= start + 4 ? column : start + 1;
+      continue;
+    }
+    listIndent = 0;
+    const marker = /^(`{3,}|~{3,})/.exec(content)?.[1];
+    if (marker && (marker[0] === '~' || !content.slice(marker.length).includes('`'))) fence = marker;
+    else missing.delete(content.trimEnd());
+  }
+  if (missing.size) throw Error('Missing core headings');
 }
 async function sessionRun(cwd: string, t: Target, w: Work) {
   const runtime = await ModelRuntime.create({
@@ -111,7 +143,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     modelsStorePath: join(cwd, 'catalog'),
     refreshOnCreate: false,
   });
-  let timedOut = false;
   // Forward through the host registry so virtual routes and credentials remain host-owned.
   runtime.registerProvider('memory-worker', {
     baseUrl: 'https://invalid.invalid',
@@ -131,7 +162,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     streamSimple(_model, context, options) {
       if (t.quota?.stopped) throw new QuotaStop();
       t.signal?.throwIfAborted();
-      return t.registry.streamSimple(t.model, context, {
+      const stream = t.registry.streamSimple(t.model, context, {
         reasoning: t.thinking,
         timeoutMs: t.timeouts?.timeoutMs ?? options?.timeoutMs,
         websocketConnectTimeoutMs: t.timeouts?.websocketConnectTimeoutMs ?? options?.websocketConnectTimeoutMs,
@@ -143,6 +174,14 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
             ? AbortSignal.any([t.signal, options.signal])
             : t.signal ?? options?.signal,
       });
+      // Observe the same final message without consuming events, including compaction calls.
+      if (t.onUsage) {
+        const report = t.onUsage;
+        void stream.result().then((out) => {
+          if (out.usage) report(out.usage);
+        });
+      }
+      return stream;
     },
   });
   const settingsManager = SettingsManager.inMemory({
@@ -161,11 +200,7 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     extensionFactories: [createCodemodeExtension({ models: false })],
   });
   await resourceLoader.reload();
-  const receipt = w.requests.length ? 'Applied: ' + w.requests.join(',') : '';
-  const readThrough = new Map<string, number>();
   const failed = new Set<string>();
-  const complete = (id: string) => (readThrough.get(id) ?? -1) >= w.read(id).length;
-  const reviewed = new Set<string>();
   let inspected = false;
   const { session } = await createAgentSession({
     ...options,
@@ -180,28 +215,13 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         exposure: 'codemode',
         label: 'Inspect',
         description:
-          'Read diff, notes, topics, core, topic name or summary:<session-id>. Offset is in characters.',
-        parameters: Type.Object({ id: Type.String(), offset: Type.Optional(Type.Integer({ minimum: 0 })) }),
+          'Read diff, notes, topics, core, topic name or summary:<session-id>. Select excerpts in JavaScript.',
+        parameters: Type.Object({ id: Type.String() }),
         async execute(_, args) {
-          const { id, offset = 0 } = args as { id: string; offset?: number };
+          const { id } = args as { id: string };
           const text = w.read(id);
-          if (offset <= (readThrough.get(id) ?? 0))
-            readThrough.set(id, Math.max(readThrough.get(id) ?? 0, offset + 16000));
           if (id === 'diff') inspected = true;
-          if (w.review.includes(id) && complete(id)) reviewed.add(id);
-          return {
-            content: [
-              {
-                type: 'text',
-                text:
-                  text.slice(offset, offset + 16000) +
-                  (text.length > offset + 16000
-                    ? '\n[more available: next offset ' + (offset + 16000) + ']'
-                    : ''),
-              },
-            ],
-            details: {},
-          };
+          return { content: [{ type: 'text', text }], details: {} };
         },
       },
       {
@@ -214,18 +234,11 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
           const { id, text } = args as { id: string; text: string | null };
           failed.add(id);
           if (!inspected) throw Error('Inspect the diff first');
+          if (id === 'core') checkCore(text);
           w.write(id, text);
           failed.delete(id);
           return {
-            content: [
-              {
-                type: 'text',
-                text: receipt
-                  ? 'Saved draft. After applying every pending request, finish with the exact line: ' +
-                    receipt
-                  : 'Saved draft',
-              },
-            ],
+            content: [{ type: 'text', text: 'Saved draft' }],
             details: {},
           };
         },
@@ -234,10 +247,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
   });
   const abort = () => void session.abort();
   t.signal?.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    void session.abort();
-  }, 30 * 60000);
   try {
     t.signal?.throwIfAborted();
     const names = session.getCallableToolNames().sort().join(',');
@@ -248,44 +257,19 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         ' (' +
         zone() +
         ').\n' +
-        'Apply the current changes. Inspect diff first. Changed summaries to account for: ' +
-        JSON.stringify(w.inputs) +
-        '. Required review (read before editing, all pages): ' +
-        JSON.stringify(w.review) +
-        '. Explicit pending requests (data): ' +
-        w.read('notes') +
-        (w.requests.length
-          ? '\nOnly after applying all these requests, end your reply with this exact English line: ' +
-            receipt
-          : '')
+        'Explicit pending requests (data): ' +
+        w.read('notes')
     );
     const last = session.messages.at(-1);
     if (!inspected || last?.role !== 'assistant' || last.stopReason !== 'stop')
       throw Error('Incomplete consolidation');
-    if (!complete('diff')) throw new DOMException('Incomplete diff coverage', 'TimeoutError');
-    if (w.review.some((id) => !reviewed.has(id))) throw Error('Incomplete topic review');
     if (failed.size) throw Error('Unresolved draft write');
-    const answer = last.content
-      .filter((c) => c.type === 'text')
-      .map((c) => c.text)
-      .join('')
-      .trim();
-    if (
-      receipt &&
-      answer
-        .split('\n')
-        .at(-1)!
-        .replace(/[\s\`*]/g, '')
-        .replace(/[.。]$/, '') !== receipt.replace(' ', '')
-    )
-      throw Error('Missing request acknowledgment');
+    checkCore(w.read('core'));
   } finally {
     t.signal?.removeEventListener('abort', abort);
-    clearTimeout(timeout);
     await session.dispose();
     t.signal?.throwIfAborted();
     const end = session.messages.at(-1);
     if (t.quota?.stopped && !(end?.role === 'assistant' && end.stopReason === 'stop')) throw new QuotaStop();
-    if (timedOut) throw new DOMException('Consolidation limit', 'TimeoutError');
   }
 }

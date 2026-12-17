@@ -1,6 +1,6 @@
 {
   // Choose a lightweight model that summarizes long conversations accurately and reliably returns structured output.
-  "extraction": { "model": "deepseek/deepseek-flash", "thinking": "low" },
+  "extraction": { "model": "deepseek/deepseek-flash", "thinking": "low", "maxRolloutsPerStartup": 2 },
   // Choose a model with strong reasoning and reliable tool use to reconcile conflicting information across sessions and update memory files.
   "consolidation": { "model": "deepseek/deepseek-flash", "thinking": "high" }
 }

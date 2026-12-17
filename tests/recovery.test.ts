@@ -30,6 +30,60 @@ function fixture(t: test.TestContext) {
   return { root, repo, s, now, save };
 }
 
+test('consolidation renews every 90 seconds beyond the original lease and stops on exit', async (t) => {
+  const { s, now } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+  const expires = () => s.db.prepare('SELECT expires FROM publication').get()!.expires;
+  s.note('a', 'pending');
+  await run(s, now, async (w) => {
+    t.mock.timers.tick(89999);
+    assert.equal(expires(), now + HOUR);
+    t.mock.timers.tick(1);
+    assert.equal(expires(), now + HOUR + 90000);
+    for (let i = 0; i < 40; i++) t.mock.timers.tick(90000);
+    assert.equal(expires(), Date.now() + HOUR);
+    assert.equal(s.begin(Date.now()), undefined);
+    w.write('core', 'long consolidation');
+  });
+  t.mock.timers.tick(90000);
+  assert.equal(expires(), 0);
+  assert.equal(s.current().core, 'long consolidation');
+});
+
+test('ownership loss aborts a stale worker even if it tries to return a valid draft', async (t) => {
+  const { s, now } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now });
+  s.note('a', 'pending');
+  await assert.rejects(
+    run(s, now, async (w) => {
+      w.write('core', 'stale');
+      s.db.exec("UPDATE publication SET owner='successor', retry=42");
+      t.mock.timers.tick(90000);
+      assert.equal(w.signal.aborted, true);
+    }),
+    /Expired ownership/
+  );
+  assert.equal(s.current().commit, '');
+  assert.equal(s.pending().length, 1);
+  const row = s.db.prepare('SELECT owner,retry FROM publication').get()!;
+  assert.equal(row.owner, 'successor');
+  assert.equal(row.retry, 42);
+});
+
+test('an expired lease cannot publish even before the next heartbeat', async (t) => {
+  const { s, now } = fixture(t);
+  s.note('late', 'pending');
+  await assert.rejects(
+    run(s, now, async (w) => {
+      w.write('core', 'late');
+      s.db.exec('UPDATE publication SET expires=0');
+    }),
+    /Expired ownership/
+  );
+  assert.equal(s.current().commit, '');
+  assert.equal(s.pending().length, 1);
+});
+
 test('refuse symbolic workspace roots without touching the link target', async (t) => {
   const { root, repo, s, now, save } = fixture(t);
   const target = join(root, 'elsewhere');
@@ -87,13 +141,16 @@ test('lost backing files regenerate from SQLite without feeding old material as 
   const { s, now, save, repo } = fixture(t);
   save('a', now);
   await run(s, now, async (w) => w.write('core', 'old'));
+  const success = () => s.db.prepare('SELECT success FROM publication').get()!.success;
+  const publishedAt = success();
   const dir = join(repo, s.current().commit);
   rmSync(dir, { recursive: true });
   await run(s, now + 7 * HOUR, async () => assert.fail('same input'));
   assert.equal(readFileSync(join(repo, s.current().commit, 'memory_summary.md'), 'utf8'), 'old');
+  assert.equal(success(), publishedAt);
   writeFileSync(join(repo, s.current().commit, 'memory_summary.md'), 'tampered');
   s.note('later', 'remember: new');
-  await run(s, now + 14 * HOUR, async (w) => {
+  await run(s, now + 7 * HOUR + 1000, async (w) => {
     assert.equal(w.read('core'), 'old');
     assert.doesNotMatch(w.diff, /tampered/);
     w.write('core', 'new');
@@ -123,8 +180,8 @@ test('superseding a leased version permits replacement and rejects late publicat
   assert.equal(s.current().core, 'first');
   assert.equal(s.pending().length, 1);
 });
-test('shrinking a full workspace preserves deferred old versions before unrelated filler', async (t) => {
-  const { s, now, save, repo } = fixture(t);
+test('old batch and isolation flags cannot exclude pending updates from a full workspace', async (t) => {
+  const { s, now, save } = fixture(t);
   for (let n = 0; n < 257; n++) save('r' + String(n).padStart(3, '0'), now);
   await run(s, now, async (w) => {
     assert.equal(w.inputs.length, 256);
@@ -133,41 +190,54 @@ test('shrinking a full workspace preserves deferred old versions before unrelate
   const later = now + 8 * HOUR;
   save('r005', later, 'second');
   save('r006', later, 'third');
-  s.db.exec('UPDATE publication SET batch=1');
+  s.db.exec(
+    'ALTER TABLE publication ADD COLUMN batch INTEGER; ALTER TABLE summaries ADD COLUMN strikes INTEGER DEFAULT 0'
+  );
+  s.db.exec("UPDATE publication SET batch=1; UPDATE summaries SET strikes=3 WHERE id='r005'");
   await run(s, later, async (w) => {
-    assert.deepEqual(w.inputs, ['r256']);
-    assert.doesNotMatch(w.diff, /r005|r006/);
-  });
-  assert.equal(Object.keys(s.current().inputs).length, 256);
-  assert.match(readFileSync(join(repo, s.current().commit, 'rollout_summaries', 'r006.md'), 'utf8'), /r006$/);
-  await run(s, later + 7 * HOUR, async (w) => {
-    assert.deepEqual(w.inputs, ['r005', 'r006']);
+    assert.deepEqual(w.inputs, ['r256', 'r005', 'r006']);
     assert.match(w.diff, /second/);
     assert.match(w.diff, /third/);
   });
+  assert.equal(Object.keys(s.current().inputs).length, 256);
 });
-test('an unrelated failure breaks a timeout streak, and notes are not blamed on a single summary', async (t) => {
+
+test('a new summary clears idle failure backoff but never bypasses successful cooldown', async (t) => {
   const { s, now, save } = fixture(t);
   save('a', now);
-  const fail = (i: number, name = 'TimeoutError') =>
-    assert.rejects(
-      run(s, now + i * 2 * HOUR, async () => {
-        throw new DOMException('limit', name);
-      })
-    );
-  await fail(0);
-  await fail(1);
-  await fail(2, 'NetworkError');
-  assert.equal(s.searchable(60)[0].strikes, 0);
   s.note('n', 'remember: note');
-  await fail(3);
-  assert.equal(s.searchable(60)[0].strikes, 0);
-  await run(s, now + 8 * HOUR, async (w) => {
-    assert.deepEqual(w.inputs, []);
+  await assert.rejects(
+    run(s, now, async () => {
+      throw new DOMException('limit', 'TimeoutError');
+    })
+  );
+  assert.equal(s.pending().length, 1);
+  assert.equal(s.begin(now + 1000), undefined);
+  save('b', now + 2000);
+  await run(s, now + 3000, async (w) => {
+    assert.deepEqual(w.inputs, ['a', 'b']);
     w.write('core', 'note');
   });
   assert.equal(s.pending().length, 0);
-  await run(s, now + 15 * HOUR, async (w) => {
+  save('c', now + 4000);
+  assert.equal(s.begin(now + 5000), undefined);
+});
+
+test('repeated failures never quarantine a single version or separate it from notes', async (t) => {
+  const { s, now, save } = fixture(t);
+  save('a', now);
+  for (let i = 0; i < 4; i++) {
+    if (i === 3) s.note('new', 'pending');
+    await assert.rejects(
+      run(s, now + i * 2 * HOUR, async () => {
+        throw new DOMException('timeout', 'TimeoutError');
+      }),
+      { name: 'TimeoutError' }
+    );
+  }
+  await run(s, now + 8 * HOUR, async (w) => {
     assert.deepEqual(w.inputs, ['a']);
+    w.write('core', 'note');
   });
+  assert.equal(s.pending().length, 0);
 });

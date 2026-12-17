@@ -29,12 +29,17 @@ export function describe(id: string, text: string) {
     throw Error('Invalid topic metadata');
   return `${id}: ${f.description}`;
 }
+export class LostOwnership extends Error {
+  constructor(cause?: unknown) {
+    super('Expired ownership', { cause });
+  }
+}
+
 export type Work = {
+  signal: AbortSignal;
   inputs: string[];
   startedAt: number;
   directory: string;
-  review: string[];
-  requests: number[];
   diff: string;
   read: (id: string) => string;
   write: (id: string, text: string | null) => void;
@@ -67,6 +72,28 @@ function git(cwd: string, ...args: string[]) {
     }
   );
 }
+export function renderDiff(status: string, body: string) {
+  const labels: Record<string, string> = { A: 'added', M: 'modified', D: 'deleted' };
+  const manifest = status
+    .trimEnd()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [kind, path] = line.split('\t');
+      if (!labels[kind]) throw Error('Unexpected workspace status');
+      return '- ' + labels[kind] + ' ' + path;
+    });
+  const limit = 4 * 1024 * 1024;
+  if (Buffer.byteLength(body) > limit) {
+    // Streaming decoding holds back an incomplete trailing UTF-8 sequence.
+    body =
+      new TextDecoder().decode(Buffer.from(body).subarray(0, limit), { stream: true }) +
+      '\n[workspace diff truncated at ' +
+      limit +
+      ' bytes]\n';
+  }
+  return '## Status\n\n' + manifest.join('\n') + '\n\n## Diff\n\n' + body;
+}
 function intact(dir: string) {
   if (!existsSync(dir)) return false;
   if (lstatSync(dir).isSymbolicLink()) throw Error('Symbolic baseline');
@@ -81,32 +108,18 @@ function intact(dir: string) {
     throw e;
   }
 }
-function candidate(base: Snapshot, rows: Row[], limit: number) {
-  const available = rows.filter((r) => r.strikes < 3);
-  const changes = available
+function candidate(rows: Row[]) {
+  const changes = rows
     .filter((r) => r.done !== r.version)
     .sort((a, b) => a.wait - b.wait || a.id.localeCompare(b.id))
-    .slice(0, limit);
+    .slice(0, 256);
   const selected = new Map(changes.map((r) => [r.id, r]));
-  const inputs: Record<string, number> = Object.create(null);
-  for (const r of changes) inputs[r.id] = r.version;
-  let count = changes.length;
-  // Keep deferred versions ahead of unchanged filler.
   for (const row of rows) {
-    if (count === 256) break;
-    if (row.done !== row.version && !selected.has(row.id) && Object.hasOwn(base.inputs, row.id)) {
-      inputs[row.id] = base.inputs[row.id];
-      count++;
-    }
+    if (selected.size === 256) break;
+    if (row.done === row.version) selected.set(row.id, row);
   }
-  for (const row of available) {
-    if (count === 256) break;
-    if (row.done === row.version) {
-      selected.set(row.id, row);
-      inputs[row.id] = row.version;
-      count++;
-    }
-  }
+  const inputs: Record<string, number> = Object.create(null);
+  for (const row of selected.values()) inputs[row.id] = row.version;
   return { changes, selected, inputs };
 }
 export function renderSummary(row: Row) {
@@ -130,15 +143,24 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
   if (!job) return;
   const start = Date.now(),
     clock = () => now + Date.now() - start;
-  const { base, token, notes, batch } = job;
+  const { base, token, notes } = job;
   const { db, root } = store;
-  const { inputs, changes, selected } = candidate(
-    base,
-    store.searchable(60),
-    batch === 0 && !notes.length ? 256 : batch
-  );
+  const lease = new AbortController();
   let cwd: string | undefined;
+  const heartbeat = setInterval(() => {
+    const time = clock();
+    try {
+      const renewed = db
+        .prepare('UPDATE publication SET expires=? WHERE owner=? AND expires>?')
+        .run(time + HOUR, token, time).changes;
+      if (!renewed) lease.abort(new LostOwnership());
+    } catch (error) {
+      lease.abort(error);
+    }
+    if (lease.signal.aborted) clearInterval(heartbeat);
+  }, 90000);
   try {
+    const { inputs, changes, selected } = candidate(store.searchable(60));
     const repo = join(root, 'workspace');
     mkdirSync(repo, { recursive: true });
     if (lstatSync(repo).isSymbolicLink()) throw Error('Symbolic workspace');
@@ -152,11 +174,10 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       )
         continue;
       if (!db.prepare('SELECT 1 FROM publication WHERE owner=? AND expires>?').get(token, clock()))
-        throw Error('Expired ownership');
+        throw new LostOwnership();
       rmSync(join(repo, name), { recursive: true, force: true });
     }
     const unchanged =
-      !base.review?.length &&
       !changes.length &&
       !notes.length &&
       Object.keys(base.inputs).length === Object.keys(inputs).length &&
@@ -188,7 +209,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       for (const [id, version] of Object.entries(base.inputs)) {
         const row = selected.get(id);
         if (row?.version === version) writeFileSync(join(dir, file(id)), renderSummary(row));
-        else if (Object.hasOwn(inputs, id) && !row) delete inputs[id];
       }
       git(dir, 'add', '-A');
       git(
@@ -203,7 +223,8 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       if (!Object.hasOwn(inputs, id)) rmSync(join(dir, file(id)), { force: true });
     for (const row of selected.values()) writeFileSync(join(dir, file(row.id)), renderSummary(row));
     git(dir, 'add', '-A');
-    const diff = git(dir, 'diff', '--cached', '--no-renames');
+    const args = ['diff', '--cached', '--no-renames'];
+    const diff = renderDiff(git(dir, ...args, '--name-status'), git(dir, ...args));
     const next: Snapshot = { core: base.core, topics: { ...base.topics }, inputs, commit: token };
     const read = (id: string) => {
       if (id === 'diff') return diff;
@@ -221,9 +242,8 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
     };
     if (!unchanged)
       await agent({
+        signal: lease.signal,
         directory: dir,
-        review: base.review ?? [],
-        requests: notes.filter((n) => n.action).map((n) => n.id),
         inputs: changes.map((r) => r.id),
         startedAt: now,
         diff,
@@ -249,19 +269,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
           next.topics[id] = text;
         },
       });
-    const review = Object.keys(next.topics).filter(
-      (k) =>
-        Buffer.byteLength(next.topics[k]) >= 15000 &&
-        next.topics[k] !== base.topics[k] &&
-        !base.review?.includes(k)
-    );
-    if (
-      Buffer.byteLength(read('topics') + '\n') >= 6000 &&
-      !base.review?.includes('topics') &&
-      Object.entries(next.topics).some(([k, v]) => v !== base.topics[k])
-    )
-      review.unshift('topics');
-    if (review.length) next.review = review;
+    lease.signal.throwIfAborted();
     if (!next.core.trim()) throw Error('Missing core');
     writeFileSync(join(dir, 'memory_summary.md'), next.core);
     rmSync(join(dir, 'topics'), { recursive: true, force: true });
@@ -284,7 +292,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       for (const r of changes) {
         if (
           !db
-            .prepare('UPDATE summaries SET done=version,strikes=0 WHERE id=? AND version=?')
+            .prepare('UPDATE summaries SET done=version WHERE id=? AND version=?')
             .run(r.id, r.version).changes
         )
           throw Error('Stale material');
@@ -294,39 +302,24 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       if (
         !db
           .prepare(
-            `UPDATE publication SET snapshot=?,success=?,batch=NULL,retry=0,error=NULL,owner=NULL,expires=0 WHERE owner=? AND expires>?`
+            `UPDATE publication SET snapshot=?,success=coalesce(?,success),retry=0,error=NULL,owner=NULL,expires=0 WHERE owner=? AND expires>?`
           )
-          .run(JSON.stringify(next), t, token, t).changes
+          .run(JSON.stringify(next), unchanged ? null : t, token, t).changes
       )
-        throw Error('Expired ownership');
+        throw new LostOwnership();
     });
     cwd = undefined;
     if (base.commit) rmSync(join(repo, base.commit), { recursive: true, force: true });
   } catch (e) {
     const skipped = e instanceof QuotaStop || (e instanceof DOMException && e.name === 'AbortError');
-    const timeout = e instanceof DOMException && e.name === 'TimeoutError';
-    store.tx(() => {
-      const n = db
-        .prepare('UPDATE publication SET owner=NULL,expires=0,error=?,retry=?,batch=? WHERE owner=?')
-        .run(
-          failureCode('consolidation', e),
-          skipped ? 0 : clock() + HOUR,
-          timeout && notes.length
-            ? 0
-            : timeout && changes.length
-            ? Math.max(1, Math.floor(changes.length / 2))
-            : batch,
-          token
-        );
-      if (n.changes && !skipped && changes.length === 1 && !notes.length && !base.review?.length) {
-        const r = changes[0];
-        db.prepare(
-          'UPDATE summaries SET strikes=' + (timeout ? 'strikes+1' : '0') + ' WHERE id=? AND version=?'
-        ).run(r.id, r.version);
-      }
-    });
+    const released = db
+      .prepare('UPDATE publication SET owner=NULL,expires=0,error=?,retry=? WHERE owner=?')
+      .run(failureCode('consolidation', e), skipped ? 0 : clock() + HOUR, token).changes;
+    // A successor may have finished before our first heartbeat detected takeover.
+    if (!released) throw new LostOwnership(e);
     throw e;
   } finally {
+    clearInterval(heartbeat);
     if (cwd) rmSync(cwd, { recursive: true, force: true });
   }
 }

@@ -1,3 +1,5 @@
+import type { Usage } from '@earendil-works/pi-ai';
+import { DEFAULT_CLAIMS } from './config.ts';
 import { readdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -88,32 +90,64 @@ export async function discover(store: Store, root: string, current: string, now:
       if (f.version <= now - 6 * HOUR && day(f.version) >= floor) store.observe(f.id, f.path, f.version);
   });
 }
+function tokenUsage(store: Store, stage: 'extraction' | 'consolidation', model: Target['model']) {
+  let reported = false;
+  let input = 0, output = 0, read = 0, write = 0, reasoning: number | null = null;
+  return {
+    add(usage: Usage) {
+      reported = true;
+      input += usage.input;
+      output += usage.output;
+      read += usage.cacheRead;
+      write += usage.cacheWrite;
+      if (usage.reasoning !== undefined) reasoning = (reasoning ?? 0) + usage.reasoning;
+    },
+    save() {
+      if (!reported) return;
+      store.db.prepare(
+        'INSERT INTO token_usage(time,stage,provider,model,input,output,cache_read,cache_write,reasoning) VALUES(?,?,?,?,?,?,?,?,?)'
+      ).run(Date.now(), stage, model.provider, model.id, input, output, read, write, reasoning);
+    },
+  };
+}
+
 export async function schedule(
   store: Store,
   root: string,
   current: string,
-  targets: { extraction?: Target; consolidation?: Target },
+  targets: { extraction?: Target; consolidation?: Target; maxRolloutsPerStartup?: number },
   now: number
 ) {
   if (targets.extraction?.signal?.aborted || targets.consolidation?.signal?.aborted) return;
   store.prune();
   if (targets.extraction) {
-    const t = targets.extraction;
+    const usage = tokenUsage(store, 'extraction', targets.extraction.model);
+    const t = { ...targets.extraction, onUsage: usage.add };
+    const limit = targets.maxRolloutsPerStartup ?? DEFAULT_CLAIMS;
     await discover(store, root, current, now);
     const rows = store.db
       .prepare(
         `SELECT id,path FROM sessions WHERE id<>? AND processed IS NOT version AND attempts<3 AND expires<=? AND retry<=?
-      AND date(coalesce(activity,version)/1000,'unixepoch','localtime')>=? AND max(version,coalesce(activity,version))<=? ORDER BY version LIMIT 2`
+      AND date(coalesce(activity,version)/1000,'unixepoch','localtime')>=? AND max(version,coalesce(activity,version))<=? ORDER BY version DESC,id LIMIT ?`
       )
-      .all(current, now, now, store.cutoff(10), now - 6 * HOUR);
+      .all(current, now, now, store.cutoff(10), now - 6 * HOUR, limit);
     if (t.signal?.aborted) return;
     if (rows.length && t.quota && !(await t.quota.check(t.model))) return;
-    await Promise.all(
-      rows.map(async (row) => {
-        const id = String(row.id),
-          path = String(row.path);
-        const job = store.claim(id, now);
-        if (!job) return;
+    if (t.signal?.aborted) return;
+    const jobs = store.tx(() =>
+      rows.flatMap((row) => {
+        const job = store.claim(String(row.id), Date.now(), limit);
+        return job ? [{ job, path: String(row.path) }] : [];
+      })
+    );
+    const queue = jobs.values();
+    async function worker() {
+      for (const { job, path } of queue) {
+        const { id } = job;
+        if (t.signal?.aborted || t.quota?.stopped) {
+          store.db.prepare('UPDATE sessions SET owner=NULL,expires=0 WHERE owner=?').run(job.token);
+          continue;
+        }
         let stage = 'input';
         try {
           const source = await branch(path, id);
@@ -129,15 +163,10 @@ export async function schedule(
                 'UPDATE sessions SET activity=?,processed=CASE WHEN ? THEN version ELSE processed END,owner=NULL,expires=0 WHERE owner=?'
               )
               .run(activity, Number(!eligible), job.token);
-            return;
+            continue;
           }
-          if (
-            !store.db
-              .prepare('UPDATE sessions SET activity=? WHERE owner=? AND expires>?')
-              .run(activity, job.token, Date.now()).changes
-          )
-            return;
           const text = select(source.entries, budget(t));
+          if (!store.startExtraction(job, activity, Date.now(), limit)) continue;
           stage = 'request';
           const value = await extract(t, text);
           stage = 'store';
@@ -149,9 +178,17 @@ export async function schedule(
             store.db.prepare('UPDATE sessions SET owner=NULL,expires=0 WHERE owner=?').run(job.token);
           else store.fail(job, Date.now(), failureCode(stage, e));
         }
-      })
-    );
+      }
+    }
+    const results = await Promise.allSettled(Array.from({ length: Math.min(8, jobs.length) }, worker));
+    usage.save();
+    const failed = results.filter((result) => result.status === 'rejected');
+    if (failed.length === 1) throw failed[0].reason;
+    if (failed.length > 1) throw new AggregateError(failed.map((result) => result.reason), 'Extraction batch failed');
   }
   const t = targets.consolidation;
-  if (t && !t.signal?.aborted && !t.quota?.stopped) await run(store, Date.now(), (w) => integrate(t, w));
+  if (t && !t.signal?.aborted && !t.quota?.stopped) {
+    const usage = tokenUsage(store, 'consolidation', t.model);
+    await run(store, Date.now(), (w) => integrate({ ...t, onUsage: usage.add }, w)).finally(usage.save);
+  }
 }

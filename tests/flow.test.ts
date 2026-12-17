@@ -106,6 +106,23 @@ test('multiple instances, claims, stale workers, empty success and retry exhaust
   assert.ok(b.claim('a', now + 6 * HOUR));
 });
 
+test('queued jobs refresh once; only a successor or a changed version invalidates late results', (t) => {
+  const { a, b, now, seed } = fixture(t);
+  for (const id of ['a', 'b', 'c']) seed(id);
+  const job = a.claim('a', now)!;
+  assert.ok(a.startExtraction(job, now - 7 * HOUR, now + HOUR / 2));
+  assert.equal(b.claim('a', now + HOUR), undefined);
+  a.finish(job, { summary: 'late', slug: 'a' }, now + 2 * HOUR);
+  const old = a.claim('b', now)!;
+  const successor = b.claim('b', now + HOUR)!;
+  assert.equal(a.startExtraction(old, now - 7 * HOUR, now + HOUR), false);
+  assert.throws(() => a.finish(old, null, now + HOUR), /Stale/);
+  b.finish(successor, null, now + 3 * HOUR);
+  const queued = a.claim('c', now)!;
+  assert.ok(a.startExtraction(queued, now - 7 * HOUR, now + 2 * HOUR));
+  assert.equal(b.claim('c', now + 2 * HOUR), undefined);
+});
+
 test('activity stops aging during a long holiday; never age a new install from wall time', (t) => {
   const { a, now, ready } = fixture(t);
   ready('a');
@@ -196,6 +213,7 @@ test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes o
   seed('a', now);
   a.finish(a.claim('a', now + 7 * HOUR)!, null, now + 7 * HOUR);
   await run(a, now + 7 * HOUR, async (w) => {
+    assert.ok(w.diff.includes('- deleted rollout_summaries/a.md'));
     assert.match(w.diff, /deleted file/);
     assert.equal(w.read('core'), 'corrected');
   });
@@ -203,7 +221,7 @@ test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes o
   assert.equal(a.current().core, 'corrected');
 });
 
-test('timeouts shrink only pending changes; fourth single attempt skips quarantined version', async (t) => {
+test('timeouts preserve the entire pending batch and do not isolate summaries', async (t) => {
   const { a, now, ready } = fixture(t);
   for (const id of ['a', 'b', 'c', 'd']) ready(id);
   const counts: number[] = [];
@@ -215,10 +233,10 @@ test('timeouts shrink only pending changes; fourth single attempt skips quaranti
       })
     );
   }
-  assert.deepEqual(counts, [4, 2, 1, 1, 1]);
+  assert.deepEqual(counts, [4, 4, 4, 4, 4]);
   await run(a, now + 5 * (HOUR + 10000), async (w) => {
     assert.ok(w.inputs.length > 0);
-    assert.ok(!w.inputs.includes('a'));
+    assert.ok(w.inputs.includes('a'));
     w.write('core', 'others');
   });
   assert.equal(a.searchable(60).length, 4);
@@ -229,5 +247,5 @@ test('timeouts shrink only pending changes; fourth single attempt skips quaranti
     assert.ok(w.inputs.includes('a'));
     assert.match(w.read('summary:a'), /replacement/);
   });
-  assert.equal(a.searchable(60).find((r) => r.id === 'a')!.strikes, 0);
+  assert.equal(a.searchable(60).find((r) => r.id === 'a')!.version, now + 5 * HOUR);
 });

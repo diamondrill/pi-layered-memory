@@ -40,16 +40,63 @@ function setup(t: test.TestContext, header: string, result: () => unknown) {
   utimesSync(path, stamp / 1000, stamp / 1000);
   const target = {
     registry: { streamSimple: () => ({ result }) },
-    model: { contextWindow: 128000, maxTokens: 8192 },
+    model: { provider: 'fixture', id: 'offline', contextWindow: 128000, maxTokens: 8192 },
     thinking: 'low',
   } as unknown as Target;
   return {
     store,
     now,
     path,
-    dispatch: (id = 'active') => schedule(store, sessions, id, { extraction: target }, now),
+    target,
+    dispatch: (id = 'active', maxRolloutsPerStartup = 2) =>
+      schedule(store, sessions, id, { extraction: target, maxRolloutsPerStartup }, now),
   };
 }
+test('newest jobs are claimed first, queued jobs occupy slots and only eight requests run', async (t) => {
+  let calls = 0,
+    live = 0,
+    peak = 0,
+    claimed = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { store, now, path, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), async () => {
+    if (!calls++) {
+      claimed = Number(
+        store.db.prepare('SELECT count(*) AS n FROM sessions WHERE owner IS NOT NULL').get()!.n
+      );
+      setTimeout(release, 1000).unref();
+    }
+    peak = Math.max(peak, ++live);
+    if (live === 8) release();
+    await gate;
+    live--;
+    return reply('{"rollout_summary":"","rollout_slug":""}');
+  });
+  for (let i = 1; i <= 10; i++) {
+    const id = name.slice(0, -2) + String(i).padStart(2, '0');
+    const file = path.replace(name, id);
+    const stamp = now - 8 * HOUR + i * 1000;
+    writeFileSync(
+      file,
+      JSON.stringify({ type: 'session', id }) +
+        '\n' +
+        JSON.stringify({
+          type: 'message',
+          id: 'u',
+          parentId: null,
+          message: { role: 'user', content: 'test', timestamp: stamp },
+        }) +
+        '\n'
+    );
+    utimesSync(file, stamp / 1000, stamp / 1000);
+  }
+  await dispatch('active', 10);
+  assert.deepEqual([claimed, peak, calls], [10, 8, 10]);
+  assert.equal(store.db.prepare('SELECT id FROM sessions WHERE processed IS NULL').get()!.id, name);
+});
+
 test('header scan counts UTF-8 bytes including newline, with exact EOF allowed', async (t) => {
   const limit = 1024 * 1024;
   const prefix = JSON.stringify({ type: 'session', id: name, cwd: '测' });
@@ -87,6 +134,93 @@ test('oversized header fails before model work on the retry path', async (t) => 
   assert.equal(store.db.prepare('SELECT error FROM sessions').get()!.error, 'input:header_too_large');
 });
 const reply = (text: string) => ({ stopReason: 'stop', content: [{ type: 'text', text }] });
+test('explicit zero usage is a measurement; missing usage and idle checks are not', async (t) => {
+  for (const reported of [false, true]) {
+    const { store, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => ({
+      ...reply('{"rollout_summary":"","rollout_slug":""}'),
+      usage: reported ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 } : undefined,
+    }));
+    await dispatch();
+    await dispatch();
+    const rows = store.db.prepare('SELECT input,output,cache_read,cache_write,reasoning FROM token_usage').all();
+    assert.deepEqual(rows.map((row) => Object.values(row)), reported ? [[0, 0, 0, 0, 0]] : []);
+  }
+});
+
+test('cancellation after a response records known usage without publishing or charging an attempt', async (t) => {
+  const controller = new AbortController();
+  const { store, target, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => {
+    controller.abort();
+    return { stopReason: 'aborted', usage: { input: 13, output: 2, cacheRead: 1, cacheWrite: 0 } };
+  });
+  target.signal = controller.signal;
+  await dispatch();
+  await dispatch();
+  const rows = store.db.prepare('SELECT input,output,cache_read FROM token_usage').all();
+  assert.deepEqual(rows.map((row) => Object.values(row)), [[13, 2, 1]]);
+  const session = store.db.prepare('SELECT owner,attempts,processed FROM sessions').get()!;
+  assert.deepEqual({ ...session }, { owner: null, attempts: 0, processed: null });
+  assert.equal(store.searchable(60).length, 0);
+});
+
+function addSecondSession(path: string) {
+  const second = path.replace(name, actual);
+  const stamp = statSync(path).mtime;
+  writeFileSync(second, JSON.stringify({ type: 'session', id: actual }) + '\n' +
+    JSON.stringify({ type: 'message', id: 'u', parentId: null, message: {
+      role: 'user', content: 'second', timestamp: stamp.getTime(),
+    } }) + '\n');
+  utimesSync(second, stamp, stamp);
+}
+
+test('a failed lease update waits for the other request before saving usage and rejecting', { timeout: 5000 }, async (t) => {
+  let start!: () => void, release!: () => void;
+  const both = new Promise<void>((resolve) => { start = resolve; });
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const { store, path, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), async () => {
+    const n = ++calls;
+    if (n === 2) start();
+    await both;
+    if (n === 2) await blocked;
+    return {
+      ...reply(n === 1 ? 'invalid' : '{"rollout_summary":"","rollout_slug":""}'),
+      usage: { input: n * 10, output: 2, cacheRead: 0, cacheWrite: 0 },
+    };
+  });
+  addSecondSession(path);
+  store.db.exec(`CREATE TRIGGER fail_record BEFORE UPDATE OF attempts ON sessions
+    WHEN new.attempts > old.attempts BEGIN SELECT RAISE(ABORT,'record failed'); END;`);
+  const rows = () => store.db.prepare('SELECT input,output FROM token_usage').all();
+  let settled = false;
+  const task = assert.rejects(dispatch().finally(() => { settled = true; }), /record failed/);
+  await both;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const early = { settled, records: rows().length };
+  release();
+  await task;
+  assert.deepEqual(early, { settled: false, records: 0 });
+  assert.deepEqual(rows().map((r) => ({ ...r })), [{ input: 30, output: 4 }]);
+});
+
+test('a batch counts reported tokens once, including failed decoding but not idle checks', async (t) => {
+  let calls = 0;
+  const { path, store, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () => ({
+    ...reply(++calls === 1 ? 'invalid' : '{"rollout_summary":"","rollout_slug":""}'),
+    usage: { input: 11, output: 7, reasoning: 2, cacheRead: 3, cacheWrite: 5 },
+  }));
+  addSecondSession(path);
+  await dispatch();
+  await dispatch();
+  assert.equal(calls, 2);
+  const rows = store.db.prepare('SELECT * FROM token_usage').all();
+  assert.equal(rows.length, 1);
+  assert.deepEqual({ ...rows[0], time: 0 }, {
+    time: 0, stage: 'extraction', provider: 'fixture', model: 'offline', input: 22,
+    output: 14, reasoning: 4, cache_read: 6, cache_write: 10,
+  });
+});
+
 test('use header identity for exclusion, legacy failed alias cleanup, extraction and recall', async (t) => {
   let calls = 0;
   const { store, path, dispatch } = setup(
@@ -149,11 +283,8 @@ test('consolidation stores a bounded diagnostic instead of provider text', async
   store.note('x', 'pending');
   await assert.rejects(
     run(store, now, async () => {
-      throw Error('Missing request acknowledgment');
+      throw Error('Unresolved draft write');
     })
   );
-  assert.equal(
-    store.db.prepare('SELECT error FROM publication').get()!.error,
-    'consolidation:missing_receipt'
-  );
+  assert.equal(store.db.prepare('SELECT error FROM publication').get()!.error, 'consolidation:write_failed');
 });
