@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store, day, HOUR } from '../src/store.ts';
-import { select, decode } from '../src/extract.ts';
+import { branch, select, decode } from '../src/extract.ts';
 import { run } from '../src/workspace.ts';
 import { discover } from '../src/schedule.ts';
 import { sections, recall } from '../src/recall.ts';
@@ -134,7 +134,7 @@ test('activity stops aging during a long holiday; never age a new install from w
   assert.equal(a.searchable(60).length, 1);
 });
 
-test('only the active branch, no tool injection or thought, strict empty output', () => {
+test('only the active branch, no tool injection or thought, strict empty output', async (t) => {
   const entries = [
     { id: 'a', parentId: null, type: 'message', message: { role: 'user', content: '真实问题' } },
     { id: 'b', parentId: 'a', type: 'message', message: { role: 'user', content: 'abandoned' } },
@@ -152,7 +152,9 @@ test('only the active branch, no tool injection or thought, strict empty output'
       },
     },
   ];
-  const text = select(entries, 400000);
+  const file = join(fixture(t).root, 'fork.jsonl');
+  writeFileSync(file, [{ type: 'session', id: 'fork' }, ...entries].map((e) => JSON.stringify(e)).join('\n'));
+  const text = select((await branch(file, 'fork')).entries, 400000);
   assert.match(text, /真实问题.*回答/s);
   assert.doesNotMatch(text, /abandoned|discard|secret/);
   assert.equal(decode('{"rollout_summary":"","rollout_slug":""}'), null);

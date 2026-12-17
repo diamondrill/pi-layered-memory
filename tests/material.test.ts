@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { select, decode, type Entry } from '../src/extract.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { branch, select, decode, type Entry } from '../src/extract.ts';
 
-test('Pi custom final notifications and background status are evidence, not users or arbitrary extension context', () => {
+test('Pi custom final notifications and background status are evidence, not users or arbitrary extension context', async (t) => {
   const entries: Entry[] = [
     { id: 'u', type: 'message', parentId: null, message: { role: 'user', content: '核对附表和年度数据' } },
     {
@@ -23,7 +26,11 @@ test('Pi custom final notifications and background status are evidence, not user
     { id: 'd', type: 'custom_message', parentId: 'b', customType: 'internal', content: 'never feed back' },
     { id: 'e', type: 'message', parentId: 'd', message: { role: 'system', content: 'never feed back' } },
   ];
-  const text = select(entries, 1000);
+  const root = mkdtempSync(join(tmpdir(), 'pi-notifications-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'notes.jsonl');
+  writeFileSync(file, [{ type: 'session', id: 'notes' }, ...entries].map((e) => JSON.stringify(e)).join('\n'));
+  const text = select((await branch(file, 'notes')).entries, 1000);
   assert.match(text, /\[s other-agent unknown\] 核实了样本数/);
   assert.match(text, /\[b context unknown\] .*校验附表.*failed.*1/);
   assert.doesNotMatch(text, /private logs|never feed back/);

@@ -156,7 +156,7 @@ export function select(entries: Entry[], budget: number) {
   const rows: { index: number; rank: number; line: string }[] = [];
   const calls = new Map<string, { source: string; name?: string; question?: string }>();
   const goals = new Set<string>();
-  for (const [index, e] of activeBranch(entries).entries()) {
+  for (const [index, e] of entries.entries()) {
     const m = e.message;
     if (e.type !== 'message' || !m) continue;
     let rank = 0,
