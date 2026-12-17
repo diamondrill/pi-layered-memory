@@ -17,7 +17,6 @@ export type Row = Summary & {
   version: number;
   done: number | null;
   timing: string | null;
-  path: string;
   wait: number;
 };
 export type Job = { id: string; version: number; token: string };
@@ -152,8 +151,8 @@ export class Store {
   searchable(days: number) {
     return this.db
       .prepare(
-        `SELECT s.*,p.path FROM summaries s JOIN sessions p USING(id)
-      WHERE date(coalesce(s.activity,s.version)/1000,'unixepoch','localtime')>=? ORDER BY s.version DESC,s.id`
+        `SELECT id,version,summary,slug,wait,done,timing FROM summaries
+      WHERE date(coalesce(activity,version)/1000,'unixepoch','localtime')>=? ORDER BY version DESC,id`
       )
       .all(this.cutoff(days)) as Row[];
   }

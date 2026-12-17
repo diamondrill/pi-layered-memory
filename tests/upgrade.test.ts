@@ -50,7 +50,9 @@ test('reopen a pre-usage database and upgrade legacy core on the first successfu
   const db = new Store(root);
   try {
     assert.deepEqual(db.current(), legacy);
-    assert.equal(db.searchable(60)[0].summary, 'Keep references.');
+    const [summary] = db.searchable(60);
+    assert.equal(summary.summary, 'Keep references.');
+    assert.equal(Object.hasOwn(summary, 'path'), false);
     assert.equal(db.pending()[0].body, 'Retain the tip');
     assert.equal(db.db.prepare('SELECT count(*) AS n FROM token_usage').get()!.n, 0);
     const code = `
