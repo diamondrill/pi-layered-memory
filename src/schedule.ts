@@ -1,3 +1,4 @@
+import type { Usage } from '@earendil-works/pi-ai';
 import { DEFAULT_CLAIMS } from './config.ts';
 import { readdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -89,6 +90,27 @@ export async function discover(store: Store, root: string, current: string, now:
       if (f.version <= now - 6 * HOUR && day(f.version) >= floor) store.observe(f.id, f.path, f.version);
   });
 }
+function tokenUsage(store: Store, stage: 'extraction' | 'consolidation', model: Target['model']) {
+  let reported = false;
+  let input = 0, output = 0, read = 0, write = 0, reasoning: number | null = null;
+  return {
+    add(usage: Usage) {
+      reported = true;
+      input += usage.input;
+      output += usage.output;
+      read += usage.cacheRead;
+      write += usage.cacheWrite;
+      if (usage.reasoning !== undefined) reasoning = (reasoning ?? 0) + usage.reasoning;
+    },
+    save() {
+      if (!reported) return;
+      store.db.prepare(
+        'INSERT INTO token_usage(time,stage,provider,model,input,output,cache_read,cache_write,reasoning) VALUES(?,?,?,?,?,?,?,?,?)'
+      ).run(Date.now(), stage, model.provider, model.id, input, output, read, write, reasoning);
+    },
+  };
+}
+
 export async function schedule(
   store: Store,
   root: string,
@@ -99,7 +121,8 @@ export async function schedule(
   if (targets.extraction?.signal?.aborted || targets.consolidation?.signal?.aborted) return;
   store.prune();
   if (targets.extraction) {
-    const t = targets.extraction;
+    const usage = tokenUsage(store, 'extraction', targets.extraction.model);
+    const t = { ...targets.extraction, onUsage: usage.add };
     const limit = targets.maxRolloutsPerStartup ?? DEFAULT_CLAIMS;
     await discover(store, root, current, now);
     const rows = store.db
@@ -157,8 +180,15 @@ export async function schedule(
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(8, jobs.length) }, worker));
+    const results = await Promise.allSettled(Array.from({ length: Math.min(8, jobs.length) }, worker));
+    usage.save();
+    const failed = results.filter((result) => result.status === 'rejected');
+    if (failed.length === 1) throw failed[0].reason;
+    if (failed.length > 1) throw new AggregateError(failed.map((result) => result.reason), 'Extraction batch failed');
   }
   const t = targets.consolidation;
-  if (t && !t.signal?.aborted && !t.quota?.stopped) await run(store, Date.now(), (w) => integrate(t, w));
+  if (t && !t.signal?.aborted && !t.quota?.stopped) {
+    const usage = tokenUsage(store, 'consolidation', t.model);
+    await run(store, Date.now(), (w) => integrate({ ...t, onUsage: usage.add }, w)).finally(usage.save);
+  }
 }

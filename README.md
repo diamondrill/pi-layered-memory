@@ -40,6 +40,8 @@ If Pi reports that Git is missing, install Git, check `git --version` in your te
 
 Background requests send selected material to the configured model and count toward its usage. The extension filters injected system content, thinking, images, memory tool results, and some common credential formats. It cannot identify every secret.
 
+The local SQLite database records reported token counts per extraction batch and consolidation run, including available usage from failed requests. Counts use the selected provider and model (the configured route for a virtual model). Reasoning tokens, when reported, are part of output. No prices or request content are stored in these records.
+
 The extension checks official Codex OAuth and Anthropic OAuth usage windows and DeepSeek balance availability. It skips work when any visible window has less than 25% remaining or a provider reports a limit. Exactly 25% is allowed. When a balance has no known total, only availability is checked. Other providers use quota signals and response headers exposed by Pi. If a check is unsupported or fails, normal scheduling applies. Credentials for custom endpoints are never forwarded to official usage APIs.
 
 ## Scheduling and recall

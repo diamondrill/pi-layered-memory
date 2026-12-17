@@ -40,7 +40,6 @@ export type Work = {
   inputs: string[];
   startedAt: number;
   directory: string;
-  review: string[];
   diff: string;
   read: (id: string) => string;
   write: (id: string, text: string | null) => void;
@@ -72,6 +71,28 @@ function git(cwd: string, ...args: string[]) {
       stdio: ['ignore', 'pipe', 'pipe'],
     }
   );
+}
+export function renderDiff(status: string, body: string) {
+  const labels: Record<string, string> = { A: 'added', M: 'modified', D: 'deleted' };
+  const manifest = status
+    .trimEnd()
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const [kind, path] = line.split('\t');
+      if (!labels[kind]) throw Error('Unexpected workspace status');
+      return '- ' + labels[kind] + ' ' + path;
+    });
+  const limit = 4 * 1024 * 1024;
+  if (Buffer.byteLength(body) > limit) {
+    // Streaming decoding holds back an incomplete trailing UTF-8 sequence.
+    body =
+      new TextDecoder().decode(Buffer.from(body).subarray(0, limit), { stream: true }) +
+      '\n[workspace diff truncated at ' +
+      limit +
+      ' bytes]\n';
+  }
+  return '## Status\n\n' + manifest.join('\n') + '\n\n## Diff\n\n' + body;
 }
 function intact(dir: string) {
   if (!existsSync(dir)) return false;
@@ -157,7 +178,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       rmSync(join(repo, name), { recursive: true, force: true });
     }
     const unchanged =
-      !base.review?.length &&
       !changes.length &&
       !notes.length &&
       Object.keys(base.inputs).length === Object.keys(inputs).length &&
@@ -203,7 +223,8 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       if (!Object.hasOwn(inputs, id)) rmSync(join(dir, file(id)), { force: true });
     for (const row of selected.values()) writeFileSync(join(dir, file(row.id)), renderSummary(row));
     git(dir, 'add', '-A');
-    const diff = git(dir, 'diff', '--cached', '--no-renames');
+    const args = ['diff', '--cached', '--no-renames'];
+    const diff = renderDiff(git(dir, ...args, '--name-status'), git(dir, ...args));
     const next: Snapshot = { core: base.core, topics: { ...base.topics }, inputs, commit: token };
     const read = (id: string) => {
       if (id === 'diff') return diff;
@@ -223,7 +244,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
       await agent({
         signal: lease.signal,
         directory: dir,
-        review: base.review ?? [],
         inputs: changes.map((r) => r.id),
         startedAt: now,
         diff,
@@ -250,19 +270,6 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
         },
       });
     lease.signal.throwIfAborted();
-    const review = Object.keys(next.topics).filter(
-      (k) =>
-        Buffer.byteLength(next.topics[k]) >= 15000 &&
-        next.topics[k] !== base.topics[k] &&
-        !base.review?.includes(k)
-    );
-    if (
-      Buffer.byteLength(read('topics') + '\n') >= 6000 &&
-      !base.review?.includes('topics') &&
-      Object.entries(next.topics).some(([k, v]) => v !== base.topics[k])
-    )
-      review.unshift('topics');
-    if (review.length) next.review = review;
     if (!next.core.trim()) throw Error('Missing core');
     writeFileSync(join(dir, 'memory_summary.md'), next.core);
     rmSync(join(dir, 'topics'), { recursive: true, force: true });
