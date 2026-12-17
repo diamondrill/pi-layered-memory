@@ -26,6 +26,62 @@ test('direct requests respect Pi idle settings and disabled timeouts', () => {
   assert.deepEqual(requestTimeouts(settings), { timeoutMs: 2147483647, websocketConnectTimeoutMs: 0 });
 });
 
+test('schedule records the completed response once when the next consolidation request is cancelled', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-memory-cancel-'));
+  const db = new Store(root);
+  t.after(() => {
+    db.db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  db.note('cancel', 'Keep this pending.', 'remember');
+  const before = db.current();
+  const pending = db.pending();
+  const runtime = await ModelRuntime.create({
+    authPath: join(root, 'auth.json'),
+    modelsPath: null,
+    modelsStorePath: join(root, 'models'),
+    refreshOnCreate: false,
+  });
+  const provider = fauxProvider({ models: [{ id: 'offline', contextWindow: 128000 }] });
+  runtime.registerNativeProvider(provider.provider);
+  const registry = new ModelRegistry(runtime);
+  const controller = new AbortController();
+  const code = `await tools.inspect_memory({id:"diff"});
+    return await tools.update_memory({id:"core",text:${JSON.stringify(core('Draft only'))}});`;
+  let calls = 0;
+  let draftSaved = false;
+  t.mock.method(registry, 'streamSimple', (...[, context]: Parameters<typeof registry.streamSimple>) => {
+    const stream = createAssistantMessageEventStream();
+    if (++calls === 1) {
+      const message = fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' });
+      message.usage = { ...message.usage, input: 13, output: 5, cacheRead: 2, cacheWrite: 3, totalTokens: 23 };
+      stream.push({ type: 'done', reason: 'toolUse', message });
+    } else {
+      draftSaved = JSON.stringify(context.messages).includes('Saved draft');
+      controller.abort();
+      const error = fauxAssistantMessage('', { stopReason: 'aborted' });
+      stream.push({ type: 'error', reason: 'aborted', error });
+    }
+    stream.end();
+    return stream;
+  });
+  const consolidation = {
+    registry,
+    model: provider.getModel(),
+    thinking: 'low' as const,
+    signal: controller.signal,
+  };
+  await assert.rejects(schedule(db, root, 'active', { consolidation }, Date.now()), { name: 'AbortError' });
+  assert.equal(calls, 2);
+  assert.ok(draftSaved);
+  assert.deepEqual(db.current(), before);
+  assert.deepEqual(db.pending(), pending);
+  const rows = db.db.prepare('SELECT stage,input,output,cache_read,cache_write FROM token_usage').all();
+  assert.deepEqual(rows.map((row) => ({ ...row })), [
+    { stage: 'consolidation', input: 13, output: 5, cache_read: 2, cache_write: 3 },
+  ]);
+});
+
 test('consolidation compacts long tool results and publishes after more than ten model turns', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-limit-'));
   const db = new Store(root);
