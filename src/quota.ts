@@ -7,7 +7,7 @@ type ResponseInfo = { status: number; headers: Record<string, string> };
 type Model = Target['model'];
 export class QuotaStop extends Error {}
 export function observe(db: Store, provider: string, r: ResponseInfo) {
-  if (!blocked(r.status, r.headers)) return;
+  if (!blocked(r.status, r.headers)) return false;
   const h = new Headers(r.headers),
     now = Date.now();
   const retry = h.get('retry-after');
@@ -24,6 +24,7 @@ export function observe(db: Store, provider: string, r: ResponseInfo) {
       'INSERT INTO limits VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until=max(until,excluded.until)'
     )
     .run(provider, until);
+  return true;
 }
 
 async function available(model: Model, registry: ModelRegistry, signal: AbortSignal) {
@@ -112,8 +113,7 @@ export function quota(db: Store, registry: ModelRegistry, signal: AbortSignal) {
       signal.throwIfAborted();
     },
     response(r: ResponseInfo, model: Model) {
-      observe(db, model.provider, r);
-      if (blocked(r.status, r.headers)) stopped = true;
+      if (observe(db, model.provider, r)) stopped = true;
     },
   };
 }
