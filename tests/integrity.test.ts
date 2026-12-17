@@ -51,7 +51,18 @@ test('missing core preserves pending notes and a valid draft can publish after a
       await promise;
       assert.equal(db.current().core, core('Use metric units.'));
       assert.equal(db.pending().length, 0);
-      assert.equal(db.db.prepare("SELECT count(*) AS n FROM notes WHERE applied=1 AND body=''").get()!.n, 2);
+      assert.deepEqual(
+        db.db.prepare('SELECT body FROM notes WHERE applied=1 ORDER BY id').all().map((row) => row.body),
+        ['x'.repeat(1000), 'Use metric units.']
+      );
+      assert.doesNotMatch(sections(db).memory_changes, /forget: x|Use metric units/);
+      assert.deepEqual(JSON.parse(recall(db, 'memory_search', { query: 'xxxxxxxx', all: true })).matches, []);
+      db.note('three', 'Use Celsius.', 'correct');
+      const pending = db.pending();
+      assert.deepEqual(pending.map((note) => note.body), ['Use Celsius.']);
+      await run(db, now + 9 * HOUR, async (w) => {
+        assert.equal(w.read('notes'), JSON.stringify(pending));
+      });
     }
   }
 });

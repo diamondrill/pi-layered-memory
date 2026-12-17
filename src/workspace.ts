@@ -293,7 +293,7 @@ export async function run(store: Store, now: number, agent: (w: Work) => Promise
         )
           throw Error('Stale material');
       }
-      for (const note of notes) db.prepare("UPDATE notes SET applied=1,body='' WHERE id=?").run(note.id);
+      for (const note of notes) db.prepare('UPDATE notes SET applied=1 WHERE id=?').run(note.id);
       const t = clock();
       if (
         !db
