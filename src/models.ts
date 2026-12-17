@@ -175,7 +175,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     extensionFactories: [createCodemodeExtension({ models: false })],
   });
   await resourceLoader.reload();
-  const failed = new Set<string>();
   let inspected = false;
   const { session } = await createAgentSession({
     ...options,
@@ -207,11 +206,9 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
         parameters: Type.Object({ id: Type.String(), text: Type.Union([Type.String(), Type.Null()]) }),
         async execute(_, args) {
           const { id, text } = args as { id: string; text: string | null };
-          failed.add(id);
           if (!inspected) throw Error('Inspect the diff first');
           if (id === 'core') checkCore(text);
           w.write(id, text);
-          failed.delete(id);
           return {
             content: [{ type: 'text', text: 'Saved draft' }],
             details: {},
@@ -238,7 +235,6 @@ async function sessionRun(cwd: string, t: Target, w: Work) {
     const last = session.messages.at(-1);
     if (!inspected || last?.role !== 'assistant' || last.stopReason !== 'stop')
       throw Error('Incomplete consolidation');
-    if (failed.size) throw Error('Unresolved draft write');
     checkCore(w.read('core'));
   } finally {
     t.signal?.removeEventListener('abort', abort);

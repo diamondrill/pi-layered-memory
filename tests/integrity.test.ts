@@ -37,7 +37,7 @@ async function offlineWorker(root: string) {
   return { provider, target };
 }
 
-test('explicit changes survive invalid writes and publish without a formatted receipt', async (t) => {
+test('missing core preserves pending notes and a valid draft can publish after an invalid topic ID', async (t) => {
   const { root, db, now } = fixture(t);
   db.note('one', 'x'.repeat(1000), 'forget');
   assert.equal(db.pending()[0].body.length, 1000);
@@ -50,13 +50,18 @@ test('explicit changes survive invalid writes and publish without a formatted re
       'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:' +
       JSON.stringify(i === 0 ? core('x'.repeat(10001)) : core('Use metric units.')) +
       '})';
+    const invalid = 'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"../topic",text:"bad"})';
     provider.setResponses([
-      fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('codemode', { code: invalid }), { stopReason: 'toolUse' }),
+      (context) => {
+        assert.match(JSON.stringify(context.messages), /Invalid topic name/);
+        return fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' });
+      },
       fauxAssistantMessage('已处理。'),
     ]);
     const promise = run(db, now + i * 2 * HOUR, (w) => integrate(target, w));
     if (i === 0) {
-      await assert.rejects(promise, /Unresolved draft write/);
+      await assert.rejects(promise, /Missing core headings/);
       assert.equal(db.pending().length, 2);
       assert.equal(db.current().commit, '');
     } else {
@@ -80,7 +85,7 @@ test('core validation checks exact trimmed lines without interpreting Markdown',
     ]);
     return run(db, time, (w) => integrate(target, w));
   };
-  await assert.rejects(submit(core('').replace('## General Tips', '## General Tips extra'), now), /Unresolved draft write/);
+  await assert.rejects(submit(core('').replace('## General Tips', '## General Tips extra'), now), /Missing core headings/);
   assert.equal(db.pending().length, 1);
   assert.equal(db.current().commit, '');
   const valid = '    ## User Profile\r\n## User preferences\t\r\n~~~\r\n## General Tips\r\n~~~\r\nKeep this tip.';
@@ -154,7 +159,7 @@ test('inspect the diff first and read the full material inside Codemode', async 
   assert.ok(db.searchable(60).every((r) => r.done === null));
 
   respond('await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"## User Profile"})');
-  await assert.rejects(run(db, now + 2 * HOUR, (w) => integrate(target, w)), /Unresolved draft write/);
+  await assert.rejects(run(db, now + 2 * HOUR, (w) => integrate(target, w)), /Missing core headings/);
   assert.equal(db.current().commit, '');
 
   respond('return await tools.inspect_memory({id:"diff"})');
