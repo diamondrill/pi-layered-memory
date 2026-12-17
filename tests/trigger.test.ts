@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import { offlineWorker } from './offline.ts';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { run } from '../src/workspace.ts';
-import { ModelRegistry, ModelRuntime, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import memory from '../src/index.ts';
 import { Store } from '../src/store.ts';
 
@@ -26,19 +27,12 @@ test('a late worker failure cannot replace the status of an already published su
     else process.env.PI_CODING_AGENT_DIR = original;
     rmSync(root, { recursive: true, force: true });
   });
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'catalog'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'test', contextWindow: 128000 }] });
-  runtime.registerNativeProvider(provider.provider);
+  const { provider, target } = await offlineWorker(root);
   const ctx = {
     mode: 'tui',
     hasUI: false,
-    model: provider.getModel(),
-    modelRegistry: new ModelRegistry(runtime),
+    model: target.model,
+    modelRegistry: target.registry,
     sessionManager: { getSessionId: () => 'active', getSessionFile: () => 'active.jsonl' },
   };
   let notify!: () => void;

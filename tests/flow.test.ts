@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync, utimesSync } from 'node:
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store, day, HOUR } from '../src/store.ts';
-import { select, decode } from '../src/extract.ts';
+import { branch, select, decode } from '../src/extract.ts';
 import { run } from '../src/workspace.ts';
 import { discover } from '../src/schedule.ts';
 import { sections, recall } from '../src/recall.ts';
@@ -134,7 +134,7 @@ test('activity stops aging during a long holiday; never age a new install from w
   assert.equal(a.searchable(60).length, 1);
 });
 
-test('only the active branch, no tool injection or thought, strict empty output', () => {
+test('only the active branch, no tool injection or thought, strict empty output', async (t) => {
   const entries = [
     { id: 'a', parentId: null, type: 'message', message: { role: 'user', content: '真实问题' } },
     { id: 'b', parentId: 'a', type: 'message', message: { role: 'user', content: 'abandoned' } },
@@ -152,7 +152,9 @@ test('only the active branch, no tool injection or thought, strict empty output'
       },
     },
   ];
-  const text = select(entries, 400000);
+  const file = join(fixture(t).root, 'fork.jsonl');
+  writeFileSync(file, [{ type: 'session', id: 'fork' }, ...entries].map((e) => JSON.stringify(e)).join('\n'));
+  const text = select((await branch(file, 'fork')).entries, 400000);
   assert.match(text, /真实问题.*回答/s);
   assert.doesNotMatch(text, /abandoned|discard|secret/);
   assert.equal(decode('{"rollout_summary":"","rollout_slug":""}'), null);
@@ -166,9 +168,9 @@ test('publication, late note, cooldown and rollback across instances', async (t)
   a.note('first', 'prefer Chinese');
   assert.match(JSON.stringify(sections(b)), /prefer Chinese/);
   await run(a, now, async (w) => {
-    assert.match(w.diff, /experience a/);
+    assert.match(w.read('diff'), /experience a/);
     const stamp = new Date(now - 7 * HOUR).toISOString();
-    assert.ok(w.diff.includes(stamp));
+    assert.ok(w.read('diff').includes(stamp));
     assert.ok(w.read('summary:a').includes(stamp));
     w.write('core', 'new preference');
     w.write('study', '---\nname: study\ndescription: lessons\n---\nbody');
@@ -199,6 +201,21 @@ test('reject missing or invented source pointers even when text looks valid', ()
   assert.ok(decode(data('ok [msg:ab12cd34]'), input));
 });
 
+test('pending notes can retry after a crashed claim expires during cooldown', (t) => {
+  const { a, now } = fixture(t);
+  a.db.prepare('UPDATE publication SET success=?').run(now);
+  for (let i = 0; i < 4; i++) a.note('n' + i, 'x'.repeat(1000), 'remember');
+  const claim = a.begin(now)!;
+  assert.equal(claim.notes.length, 4);
+  assert.equal(a.begin(now + HOUR - 1), undefined);
+  a.db.prepare('UPDATE publication SET retry=?').run(now + HOUR + 1000);
+  assert.equal(a.begin(now + HOUR), undefined);
+  const next = a.begin(now + HOUR + 1000)!;
+  assert.ok(next);
+  assert.notEqual(next.token, claim.token);
+  assert.deepEqual(next.notes, claim.notes);
+});
+
 test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes only summary', async (t) => {
   const { a, now, ready, seed } = fixture(t);
   ready('a');
@@ -213,8 +230,8 @@ test('pending notes bypass cooldown at 4000 bytes; empty re-extraction removes o
   seed('a', now);
   a.finish(a.claim('a', now + 7 * HOUR)!, null, now + 7 * HOUR);
   await run(a, now + 7 * HOUR, async (w) => {
-    assert.ok(w.diff.includes('- deleted rollout_summaries/a.md'));
-    assert.match(w.diff, /deleted file/);
+    assert.ok(w.read('diff').includes('- deleted rollout_summaries/a.md'));
+    assert.match(w.read('diff'), /deleted file/);
     assert.equal(w.read('core'), 'corrected');
   });
   assert.equal(a.searchable(60).length, 0);
@@ -228,15 +245,14 @@ test('timeouts preserve the entire pending batch and do not isolate summaries', 
   for (let i = 0; i < 5; i++) {
     await assert.rejects(
       run(a, now + i * (HOUR + 10000), async (w) => {
-        counts.push(w.inputs.length);
+        counts.push(w.read('diff').match(/^- added rollout_summaries\//gm)?.length ?? 0);
         throw new DOMException('exceeded', 'TimeoutError');
       })
     );
   }
   assert.deepEqual(counts, [4, 4, 4, 4, 4]);
   await run(a, now + 5 * (HOUR + 10000), async (w) => {
-    assert.ok(w.inputs.length > 0);
-    assert.ok(w.inputs.includes('a'));
+    assert.ok(w.read('diff').includes('- added rollout_summaries/a.md'));
     w.write('core', 'others');
   });
   assert.equal(a.searchable(60).length, 4);
@@ -244,7 +260,7 @@ test('timeouts preserve the entire pending batch and do not isolate summaries', 
   const updated = now + 13 * HOUR;
   a.finish(a.claim('a', updated)!, { slug: 'revised', summary: 'replacement' }, updated);
   await run(a, updated, async (w) => {
-    assert.ok(w.inputs.includes('a'));
+    assert.ok(w.read('diff').includes('- modified rollout_summaries/a.md'));
     assert.match(w.read('summary:a'), /replacement/);
   });
   assert.equal(a.searchable(60).find((r) => r.id === 'a')!.version, now + 5 * HOUR);

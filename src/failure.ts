@@ -18,7 +18,6 @@ const known = new Map([
   ['Missing or unknown source message id', 'output:invalid_citation'],
   ['Incomplete consolidation', 'consolidation:incomplete'],
   ['Missing core headings', 'consolidation:missing_headings'],
-  ['Unresolved draft write', 'consolidation:write_failed'],
   ['Missing core', 'consolidation:missing_core'],
   ['Expired ownership', 'consolidation:expired'],
   ['Stale material', 'consolidation:stale'],

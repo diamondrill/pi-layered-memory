@@ -283,8 +283,8 @@ test('consolidation stores a bounded diagnostic instead of provider text', async
   store.note('x', 'pending');
   await assert.rejects(
     run(store, now, async () => {
-      throw Error('Unresolved draft write');
+      throw Error('Missing core headings');
     })
   );
-  assert.equal(store.db.prepare('SELECT error FROM publication').get()!.error, 'consolidation:write_failed');
+  assert.equal(store.db.prepare('SELECT error FROM publication').get()!.error, 'consolidation:missing_headings');
 });

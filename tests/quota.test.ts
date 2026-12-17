@@ -69,7 +69,13 @@ test('official quota endpoints only; query failure is not a rate limit; another 
     'https://api.deepseek.com/user/balance',
     'https://api.deepseek.com/user/balance',
   ]);
-  observe(b, 'other', { status: 429, headers: { 'Retry-After': '120' } });
+  const batch = quota(b, registry, new AbortController().signal);
+  const model = { provider: 'other', baseUrl: 'https://example.com' } as Target['model'];
+  batch.response({ status: 200, headers: {} }, model);
+  assert.equal(batch.stopped, false);
+  batch.response({ status: 429, headers: { 'Retry-After': '120' } }, model);
+  batch.response({ status: 200, headers: {} }, model);
+  assert.equal(batch.stopped, true);
   assert.equal(await allowed('other', 'https://example.com'), false);
 });
 test('quota denial and shutdown do not spend attempts, publish drafts or call a provider', async (t) => {

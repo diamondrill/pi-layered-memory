@@ -4,8 +4,8 @@ import { core } from './core.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { fauxProvider, fauxToolCall, fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { offlineWorker } from './offline.ts';
+import { fauxToolCall, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Store, HOUR } from '../src/store.ts';
 import { integrate } from '../src/models.ts';
 import { run, renderDiff } from '../src/workspace.ts';
@@ -20,24 +20,7 @@ function fixture(t: test.TestContext) {
   });
   return { root, db, now };
 }
-async function offlineWorker(root: string) {
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'models'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'offline', contextWindow: 128000 }] });
-  runtime.registerNativeProvider(provider.provider);
-  const target = {
-    registry: new ModelRegistry(runtime),
-    model: provider.getModel(),
-    thinking: 'low' as const,
-  };
-  return { provider, target };
-}
-
-test('explicit changes survive invalid writes and publish without a formatted receipt', async (t) => {
+test('missing core preserves pending notes and a valid draft can publish after an invalid topic ID', async (t) => {
   const { root, db, now } = fixture(t);
   db.note('one', 'x'.repeat(1000), 'forget');
   assert.equal(db.pending()[0].body.length, 1000);
@@ -50,66 +33,59 @@ test('explicit changes survive invalid writes and publish without a formatted re
       'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:' +
       JSON.stringify(i === 0 ? core('x'.repeat(10001)) : core('Use metric units.')) +
       '})';
+    const invalid = 'await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"../topic",text:"bad"})';
     provider.setResponses([
-      fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('codemode', { code: invalid }), { stopReason: 'toolUse' }),
+      (context) => {
+        assert.match(JSON.stringify(context.messages), /Invalid topic name/);
+        return fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' });
+      },
       fauxAssistantMessage('已处理。'),
     ]);
     const promise = run(db, now + i * 2 * HOUR, (w) => integrate(target, w));
     if (i === 0) {
-      await assert.rejects(promise, /Unresolved draft write/);
+      await assert.rejects(promise, /Missing core headings/);
       assert.equal(db.pending().length, 2);
       assert.equal(db.current().commit, '');
     } else {
       await promise;
       assert.equal(db.current().core, core('Use metric units.'));
       assert.equal(db.pending().length, 0);
-      assert.equal(db.db.prepare("SELECT count(*) AS n FROM notes WHERE applied=1 AND body=''").get()!.n, 2);
+      assert.deepEqual(
+        db.db.prepare('SELECT body FROM notes WHERE applied=1 ORDER BY id').all().map((row) => row.body),
+        ['x'.repeat(1000), 'Use metric units.']
+      );
+      assert.doesNotMatch(sections(db).memory_changes, /forget: x|Use metric units/);
+      assert.deepEqual(JSON.parse(recall(db, 'memory_search', { query: 'xxxxxxxx', all: true })).matches, []);
+      db.note('three', 'Use Celsius.', 'correct');
+      const pending = db.pending();
+      assert.deepEqual(pending.map((note) => note.body), ['Use Celsius.']);
+      await run(db, now + 9 * HOUR, async (w) => {
+        assert.equal(w.read('notes'), JSON.stringify(pending));
+      });
     }
   }
 });
-test('headings inside fenced and indented code cannot satisfy core publication checks', async (t) => {
+test('core validation checks exact trimmed lines without interpreting Markdown', async (t) => {
   const { root, db, now } = fixture(t);
   db.note('pending', 'Keep this tip.', 'remember');
   const { provider, target } = await offlineWorker(root);
-  let time = now;
-  const submit = (text: string) => {
+  const submit = (text: string, time: number) => {
     const code = `await tools.inspect_memory({id:"diff"});
       return await tools.update_memory({id:"core",text:${JSON.stringify(text)}});`;
     provider.setResponses([
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('done'),
     ]);
-    time += 2 * HOUR;
     return run(db, time, (w) => integrate(target, w));
   };
-  for (const fake of [
-    '```md\n## General Tips\n```',
-    '   ~~~~md\n~~~\n## General Tips\n~~~~',
-    '```\n~~~\n## General Tips',
-    '    ## General Tips',
-    ' \t## General Tips',
-    '- ```\n  ## General Tips\n  ```',
-    '```\n```\u00a0\n## General Tips',
-    '1. ~~~md\n   ## General Tips\n   ~~~',
-    '- Example\n\n  ```\n  ## General Tips\n  ```',
-  ]) {
-    await assert.rejects(submit(core('').replace('## General Tips', fake)), /Unresolved draft write/);
-    assert.equal(db.pending().length, 1);
-    assert.equal(db.current().commit, '');
-  }
-  const valid = [
-    '~~~md\n## Example\n~~~~ \t',
-    '   ## User Profile',
-    '- ```\n  ## Example\n  ```',
-    '-\t```',
-    '  ## User preferences',
-    '1. ~~~md\n   content',
-    '## General Tips',
-    'Keep this tip.',
-  ].join('\n');
-  await submit(valid.replaceAll('\n', '\r\n'));
+  await assert.rejects(submit(core('').replace('## General Tips', '## General Tips extra'), now), /Missing core headings/);
+  assert.equal(db.pending().length, 1);
+  assert.equal(db.current().commit, '');
+  const valid = '    ## User Profile\r\n## User preferences\t\r\n~~~\r\n## General Tips\r\n~~~\r\nKeep this tip.';
+  await submit(valid, now + 2 * HOUR);
   assert.equal(db.pending().length, 0);
-  assert.match(db.current().core, /Keep this tip/);
+  assert.equal(db.current().core, valid);
 });
 
 test('large topics and directories remain searchable without scheduling a review', async (t) => {
@@ -151,19 +127,7 @@ test('inspect the diff first and read the full material inside Codemode', async 
     db.observe('s' + i, 'path', now - 8 * HOUR);
     db.finish(db.claim('s' + i, now)!, { slug: 'ok', summary: '测'.repeat(1000) + 'x'.repeat(5000) }, now);
   }
-  const runtime = await ModelRuntime.create({
-    authPath: join(root, 'auth.json'),
-    modelsPath: null,
-    modelsStorePath: join(root, 'models'),
-    refreshOnCreate: false,
-  });
-  const provider = fauxProvider({ models: [{ id: 'fixture' }] });
-  runtime.registerNativeProvider(provider.provider);
-  const target = {
-    registry: new ModelRegistry(runtime),
-    model: provider.getModel(),
-    thinking: 'low' as const,
-  };
+  const { provider, target } = await offlineWorker(root);
   const respond = (code: string) =>
     provider.setResponses([
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
@@ -177,7 +141,7 @@ test('inspect the diff first and read the full material inside Codemode', async 
   assert.ok(db.searchable(60).every((r) => r.done === null));
 
   respond('await tools.inspect_memory({id:"diff"});return await tools.update_memory({id:"core",text:"## User Profile"})');
-  await assert.rejects(run(db, now + 2 * HOUR, (w) => integrate(target, w)), /Unresolved draft write/);
+  await assert.rejects(run(db, now + 2 * HOUR, (w) => integrate(target, w)), /Missing core headings/);
   assert.equal(db.current().commit, '');
 
   respond('return await tools.inspect_memory({id:"diff"})');
@@ -191,8 +155,8 @@ test('inspect the diff first and read the full material inside Codemode', async 
     return await tools.update_memory({id:"core",text:${JSON.stringify(core('reviewed'))}});
   `);
   await run(db, now + 6 * HOUR, (w) => {
-    assert.ok(w.diff.length > 16000);
-    assert.ok(w.diff.includes('- added rollout_summaries/s3.md'));
+    assert.ok(w.read('diff').length > 16000);
+    assert.ok(w.read('diff').includes('- added rollout_summaries/s3.md'));
     return integrate(target, w);
   });
   assert.equal(db.current().core, core('reviewed'));
