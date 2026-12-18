@@ -99,7 +99,7 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO sessions(id,path,version) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
-      version=excluded.version,path=excluded.path,owner=NULL,expires=0,activity=NULL,attempts=0,retry=0,error=NULL WHERE excluded.version>sessions.version`
+      version=excluded.version,path=excluded.path,activity=NULL,attempts=0,retry=0,error=NULL WHERE excluded.version>sessions.version`
       )
       .run(id, path, version);
   }
@@ -122,31 +122,34 @@ export class Store {
       )
       .run(activity, now + HOUR, job.id, job.version, job.token, now, now, limit).changes;
   }
+  release(job: Job) {
+    this.db.prepare('UPDATE sessions SET owner=NULL,expires=0 WHERE id=? AND owner=?').run(job.id, job.token);
+  }
   finish(job: Job, value: Summary | null, now: number, source?: SessionSource) {
-    const timing = source && value ? summaryTimes(source, value.summary) : null;
+    const times = source && value ? summaryTimes(source, value.summary) : null;
     this.tx(() => {
+      // Discovery can advance version during inference. Only a takeover changes the token.
       const n = this.db
-        .prepare(
-          `UPDATE sessions SET processed=version,owner=NULL,expires=0,error=NULL WHERE id=? AND version=? AND owner=?`
-        )
-        .run(job.id, job.version, job.token);
+        .prepare('UPDATE sessions SET processed=?,owner=NULL,expires=0,error=NULL WHERE id=? AND owner=?')
+        .run(job.version, job.id, job.token);
       if (!n.changes) throw Error('Stale extraction');
       if (value) {
         this.db
           .prepare(
-            'INSERT OR REPLACE INTO summaries(id,version,summary,slug,wait,timing,activity) SELECT ?,?,?,?,?,?,activity FROM sessions WHERE id=?'
+            'INSERT OR REPLACE INTO summaries(id,version,summary,slug,wait,timing,activity) VALUES(?,?,?,?,?,?,?)'
           )
-          .run(job.id, job.version, value.summary, value.slug, now, timing, job.id);
+          .run(job.id, job.version, value.summary, value.slug, now, times?.timing ?? null, times?.activity ?? null);
         this.db.prepare('UPDATE publication SET retry=0 WHERE id=1 AND owner IS NULL AND retry>0').run();
       } else this.db.prepare('DELETE FROM summaries WHERE id=?').run(job.id);
     });
   }
   fail(job: Job, now: number, error: string) {
-    this.db
+    const result = this.db
       .prepare(
         `UPDATE sessions SET owner=NULL,expires=0,retry=?,attempts=attempts+1,error=? WHERE id=? AND version=? AND owner=?`
       )
       .run(now + HOUR, error, job.id, job.version, job.token);
+    if (!result.changes) this.release(job);
   }
   searchable(days: number) {
     return this.db

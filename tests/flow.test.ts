@@ -106,7 +106,21 @@ test('multiple instances, claims, stale workers, empty success and retry exhaust
   assert.ok(b.claim('a', now + 6 * HOUR));
 });
 
-test('queued jobs refresh once; only a successor or a changed version invalidates late results', (t) => {
+test('new observations isolate old failures and empty results from the next version', (t) => {
+  const { a, b, now, seed } = fixture(t);
+  for (const id of ['failed', 'empty']) {
+    seed(id);
+    const job = a.claim(id, now)!;
+    b.observe(id, id, now);
+    if (id === 'failed') a.fail(job, now, 'request:network');
+    else a.finish(job, null, now);
+    const row = b.db.prepare('SELECT processed,attempts,retry,owner FROM sessions WHERE id=?').get(id)!;
+    assert.deepEqual({ ...row }, { processed: id === 'failed' ? null : job.version, attempts: 0, retry: 0, owner: null });
+    assert.ok(b.claim(id, now + 6 * HOUR));
+  }
+});
+
+test('queued jobs refresh once and a successor invalidates late results', (t) => {
   const { a, b, now, seed } = fixture(t);
   for (const id of ['a', 'b', 'c']) seed(id);
   const job = a.claim('a', now)!;

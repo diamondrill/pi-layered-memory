@@ -42,10 +42,11 @@ export function summaryTimes(source: SessionSource, summary: string) {
     const ms = messageTime(e);
     if (refs.has(e.id)) evidence.push(e.id + '=' + localTime(ms));
   }
-  return [
+  const timing = [
     'Display timezone: ' + zone(),
     'Session created: ' + localTime(source.createdAt),
     'Last conversation activity: ' + localTime(latest),
     'Cited message times: ' + evidence.join('; '),
   ].join('\n');
+  return { timing, activity: latest ?? source.createdAt };
 }

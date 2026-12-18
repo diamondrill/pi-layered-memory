@@ -35,7 +35,6 @@ export async function discover(store: Store, root: string, current: string, now:
   const aliases: typeof files = [];
   for (const file of files.sort((a, b) => b.version - a.version)) {
     if (day(file.version) < floor) break;
-    if (!bootstrap && file.version > now - 6 * HOUR) continue;
     try {
       const actual = await sessionId(file.path);
       if (actual !== file.id) {
@@ -86,8 +85,8 @@ export async function discover(store: Store, root: string, current: string, now:
         AND processed IS NULL AND NOT EXISTS (SELECT 1 FROM summaries WHERE id=sessions.id)`
         )
         .run(alias.id, alias.path, alias.version, now);
-    for (const f of candidates)
-      if (f.version <= now - 6 * HOUR && day(f.version) >= floor) store.observe(f.id, f.path, f.version);
+    // Track active files too; only idle versions may be claimed.
+    for (const f of candidates) if (day(f.version) >= floor) store.observe(f.id, f.path, f.version);
   });
 }
 function tokenUsage(store: Store, stage: 'extraction' | 'consolidation', model: Target['model']) {
@@ -145,14 +144,18 @@ export async function schedule(
       for (const { job, path } of queue) {
         const { id } = job;
         if (t.signal?.aborted || t.quota?.stopped) {
-          store.db.prepare('UPDATE sessions SET owner=NULL,expires=0 WHERE owner=?').run(job.token);
+          store.release(job);
           continue;
         }
         let stage = 'input';
         try {
           const source = await branch(path, id);
-          if (Math.floor((await stat(path)).mtimeMs) !== job.version)
-            throw Error('Session changed before extraction');
+          const version = Math.floor((await stat(path)).mtimeMs);
+          if (version !== job.version) {
+            store.observe(id, path, version);
+            store.release(job);
+            continue;
+          }
           const activity = lastActivity(source.entries) ?? source.createdAt ?? job.version;
           const eligible = source.entries.some(
             (e) => e.type === 'message' && e.message?.role === 'user' && userText(e)
@@ -160,22 +163,25 @@ export async function schedule(
           if (!eligible || day(activity) < store.cutoff(10) || activity > now - 6 * HOUR) {
             store.db
               .prepare(
-                'UPDATE sessions SET activity=?,processed=CASE WHEN ? THEN version ELSE processed END,owner=NULL,expires=0 WHERE owner=?'
+                `UPDATE sessions SET owner=NULL,expires=0,
+                 activity=CASE WHEN version=? THEN ? ELSE activity END,
+                 processed=CASE WHEN version=? AND ? THEN version ELSE processed END
+                 WHERE id=? AND owner=?`
               )
-              .run(activity, Number(!eligible), job.token);
+              .run(job.version, activity, job.version, Number(!eligible), job.id, job.token);
             continue;
           }
           const text = select(source.entries, budget(t));
-          if (!store.startExtraction(job, activity, Date.now(), limit)) continue;
+          if (!store.startExtraction(job, activity, Date.now(), limit)) {
+            store.release(job);
+            continue;
+          }
           stage = 'request';
           const value = await extract(t, text);
           stage = 'store';
-          if (Math.floor((await stat(path)).mtimeMs) !== job.version)
-            throw Error('Session changed during extraction');
           store.finish(job, value, Date.now(), source);
         } catch (e) {
-          if (t.signal?.aborted || e instanceof QuotaStop)
-            store.db.prepare('UPDATE sessions SET owner=NULL,expires=0 WHERE owner=?').run(job.token);
+          if (t.signal?.aborted || e instanceof QuotaStop) store.release(job);
           else store.fail(job, Date.now(), failureCode(stage, e));
         }
       }
