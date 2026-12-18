@@ -45,6 +45,7 @@ function setup(t: test.TestContext, header: string, result: () => unknown) {
   } as unknown as Target;
   return {
     store,
+    sessions,
     now,
     path,
     target,
@@ -52,6 +53,87 @@ function setup(t: test.TestContext, header: string, result: () => unknown) {
       schedule(store, sessions, id, { extraction: target, maxRolloutsPerStartup }, now),
   };
 }
+test('a recent edit replaces an exhausted version without spending the only claim', async (t) => {
+  const { store, path, now, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () =>
+    reply('{"rollout_summary":"","rollout_slug":""}')
+  );
+  for (let i = 0; i < 10; i++) store.active(now - i * 24 * HOUR);
+  addSecondSession(path);
+  store.observe(name, path, now - 7 * HOUR);
+  store.db.exec("UPDATE sessions SET attempts=3,error='input:changed'");
+  utimesSync(path, now / 1000, now / 1000);
+  await dispatch('active', 1);
+  const row = store.db.prepare('SELECT version,attempts,error,owner FROM sessions WHERE id=?').get(name)!;
+  assert.deepEqual({ ...row }, { version: Math.floor(statSync(path).mtimeMs), attempts: 0, error: null, owner: null });
+  assert.equal(store.db.prepare('SELECT id FROM sessions WHERE processed=version').get()!.id, actual);
+});
+
+test('a file updated after discovery is deferred without a request or failure', async (t) => {
+  const { store, path, now, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () =>
+    assert.fail('a changed input must not reach the model')
+  );
+  const claim = store.claim.bind(store);
+  t.mock.method(store, 'claim', (...args: Parameters<typeof claim>) => {
+    const job = claim(...args);
+    utimesSync(path, now / 1000, now / 1000);
+    return job;
+  });
+  await dispatch();
+  const row = store.db.prepare('SELECT version,attempts,error,owner FROM sessions').get()!;
+  assert.deepEqual({ ...row }, { version: Math.floor(statSync(path).mtimeMs), attempts: 0, error: null, owner: null });
+});
+
+test('skipping an ineligible snapshot releases its lease without processing a newer version', async (t) => {
+  const { store, path, now, dispatch } = setup(t, JSON.stringify({ type: 'session', id: name }), () =>
+    assert.fail('an empty session must not reach the model')
+  );
+  writeFileSync(path, JSON.stringify({ type: 'session', id: name }) + '\n');
+  utimesSync(path, (now - 8 * HOUR) / 1000, (now - 8 * HOUR) / 1000);
+  const claim = store.claim.bind(store);
+  t.mock.method(store, 'claim', (...args: Parameters<typeof claim>) => {
+    const job = claim(...args);
+    store.observe(name, path, now);
+    return job;
+  });
+  await dispatch();
+  const row = store.db.prepare('SELECT version,processed,owner,activity FROM sessions').get()!;
+  assert.deepEqual({ ...row }, { version: now, processed: null, owner: null, activity: null });
+});
+
+for (const observed of [false, true]) {
+  test('an in-flight response keeps its source version; concurrent discovery: ' + observed, async (t) => {
+    let calls = 0;
+    const { store, sessions, path, now, dispatch, target } = setup(t, JSON.stringify({ type: 'session', id: name }), () => {
+      if (++calls === 1) {
+        utimesSync(path, now / 1000, now / 1000);
+        if (observed) {
+          const peer = new Store(store.root);
+          try {
+            peer.observe(name, path, Math.floor(statSync(path).mtimeMs));
+          } finally {
+            peer.db.close();
+          }
+        }
+      }
+      return reply(JSON.stringify({ rollout_summary: 'snapshot ' + calls + ' [msg:u]', rollout_slug: 'snapshot' }));
+    });
+    const initial = Math.floor(statSync(path).mtimeMs);
+    await dispatch();
+    await dispatch();
+    const latest = Math.floor(statSync(path).mtimeMs);
+    assert.equal(calls, 1);
+    const row = store.db.prepare('SELECT version,processed,owner,attempts FROM sessions').get()!;
+    assert.deepEqual({ ...row }, { version: latest, processed: initial, owner: null, attempts: 0 });
+    assert.equal(store.searchable(60)[0].version, initial);
+    assert.equal(store.db.prepare('SELECT activity FROM summaries').get()!.activity, now - 8 * HOUR);
+    t.mock.method(Date, 'now', () => now + 7 * HOUR);
+    await schedule(store, sessions, 'active', { extraction: target }, Date.now());
+    assert.equal(calls, 2);
+    assert.equal(store.searchable(60)[0].version, latest);
+    assert.equal(store.db.prepare('SELECT processed FROM sessions').get()!.processed, latest);
+  });
+}
+
 test('newest jobs are claimed first, queued jobs occupy slots and only eight requests run', async (t) => {
   let calls = 0,
     live = 0,

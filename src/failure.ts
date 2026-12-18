@@ -5,8 +5,6 @@ const known = new Map([
   ['Invalid session ancestry', 'input:invalid_ancestry'],
   ['Invalid message id', 'input:invalid_message_id'],
   ['No user messages fit the extraction window', 'input:budget'],
-  ['Session changed before extraction', 'input:changed'],
-  ['Session changed during extraction', 'store:changed'],
   ['Stale extraction', 'store:stale'],
   ['Extraction did not finish: length', 'request:length'],
   ['Extraction did not finish: aborted', 'request:aborted'],

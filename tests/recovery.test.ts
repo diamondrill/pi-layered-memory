@@ -162,12 +162,17 @@ test('lost backing files regenerate from SQLite without feeding old material as 
   await run(s, now + 21 * HOUR, async (w) => w.write('core', 'recovered'));
   assert.equal(s.current().core, 'recovered');
 });
-test('superseding a leased version permits replacement and rejects late publication', async (t) => {
+test('a successor after expiry rejects both late extraction and stale publication', async (t) => {
   const { s, now, save } = fixture(t);
   s.observe('v', 'v', now - 10 * HOUR);
   const old = s.claim('v', now)!;
-  save('v', now);
-  assert.throws(() => s.finish(old, null, now));
+  s.observe('v', 'v', now - 9 * HOUR);
+  assert.equal(s.claim('v', now), undefined);
+  const successor = s.claim('v', now + HOUR)!;
+  s.finish(successor, { slug: 'v', summary: 'new' }, now + HOUR);
+  assert.throws(() => s.finish(old, null, now + HOUR), /Stale/);
+  assert.throws(() => s.finish(old, { slug: 'v', summary: 'old' }, now + HOUR), /Stale/);
+  assert.equal(s.searchable(60)[0].summary, 'new');
   await run(s, now, async (w) => w.write('core', 'first'));
   s.note('change', 'remember: update');
   await assert.rejects(
