@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { settings } from '../src/config.ts';
+import { quota } from '../src/quota.ts';
 import { offlineWorker } from './offline.ts';
 import { fauxToolCall, fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { Store, HOUR } from '../src/store.ts';
@@ -12,6 +14,7 @@ import { core } from './core.ts';
 test('reopen a pre-usage database and upgrade legacy core on the first successful consolidation', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { provider, target: consolidation } = await offlineWorker(root);
   const old = new Store(root);
   const now = Date.now();
   const topic = '---\nname: writing\ndescription: Writing workflow\n---\nKeep references.';
@@ -23,6 +26,7 @@ test('reopen a pre-usage database and upgrade legacy core on the first successfu
     old.note('legacy-note', 'Retain the tip');
     old.db.prepare('UPDATE publication SET snapshot=?').run(JSON.stringify(legacy));
     old.db.exec(`
+      CREATE TABLE limits(provider TEXT PRIMARY KEY,until INTEGER);
       ALTER TABLE publication ADD COLUMN triggered INTEGER DEFAULT 100;
       DROP TABLE token_usage;
       ALTER TABLE sessions DROP COLUMN activity;
@@ -30,11 +34,11 @@ test('reopen a pre-usage database and upgrade legacy core on the first successfu
       ALTER TABLE summaries DROP COLUMN timing;
       ALTER TABLE notes DROP COLUMN action;
     `);
+    old.db.prepare('INSERT INTO limits VALUES(?, ?)').run(consolidation.model.provider, now + 10 * HOUR);
   } finally {
     old.db.close();
   }
 
-  const { provider, target: consolidation } = await offlineWorker(root);
   const db = new Store(root);
   try {
     assert.deepEqual(db.current(), legacy);
@@ -53,7 +57,8 @@ test('reopen a pre-usage database and upgrade legacy core on the first successfu
       fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('done'),
     ]);
-    await schedule(db, root, 'active', { consolidation }, now);
+    const guard = quota(settings('{}'), consolidation, new AbortController().signal);
+    await schedule(db, root, 'active', { consolidation: { ...consolidation, quota: guard } }, now);
   } finally {
     db.db.close();
   }

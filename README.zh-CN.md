@@ -27,12 +27,20 @@ pi install .
 
 ```jsonc
 {
+  "minRateLimitRemainingPercent": 25,
+  "modelOverrides": {},
   "extraction": { "model": null, "thinking": "low", "maxRolloutsPerStartup": 2 },
   "consolidation": { "model": null, "thinking": "medium" }
 }
 ```
 
-后台请求会把选中的材料发给相应模型，计入其用量。插件过滤系统注入、思考、图片、记忆工具回显和部分常见凭据格式；无法识别所有秘密。支持官方 Codex OAuth、Anthropic OAuth 用量窗口和 DeepSeek 余额可用性查询。任一可见窗口剩余低于 25% 或明确限额时跳过，恰好 25% 允许。余额没有总额分母时仅判断是否可用。其他模型使用 Pi 暴露的响应头和限额信号；不支持或查询失败时按正常调度规则执行。不会把自定义端点的凭据转发到官方用量接口。
+后台请求会把选中的材料发给相应模型，计入其用量。插件过滤系统注入、思考、图片、记忆工具回显和部分常见凭据格式；无法识别所有秘密。
+
+`minRateLimitRemainingPercent` 设置预留比例，取 0–100 的整数，默认 25%。剩余额度恰好达到阈值时允许执行。设为 0 可关闭百分比保护；服务商明确拒绝请求（如 HTTP 402、429）时，本轮仍会停止向该模型发送后续请求。
+
+例如，`"modelOverrides": { "openai-codex/gpt-6.3-astra": { "minRateLimitRemainingPercent": 10 } }` 将该模型的预留比例设为 10%，继承 Pi 当前模型时也生效。虚拟模型路由到的实际模型有单独设置时，优先使用实际模型的设置，其次使用虚拟模型的设置。未单独配置时继承全局值。
+
+每轮调度按需查询官方 Codex OAuth、Anthropic OAuth 用量窗口和 DeepSeek 余额可用性。任一可见窗口低于阈值时暂停该模型。后台响应头只影响本轮，下次调度重新判断，忽略旧数据库的暂停记录。本地模型等没有额度信息，或查询失败且未收到明确拒绝时，按正常调度规则执行。不会把自定义端点的凭据转发到官方用量接口。
 
 插件在本地 SQLite 中为每批提取和每次整合分别记录 Pi 返回的 Token 数，包括失败请求已知的用量。记录按选定的服务商和模型归类；使用虚拟模型时，记录配置的路由。推理 Token 已计入输出。用量记录不含费用和请求正文。
 

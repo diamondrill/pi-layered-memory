@@ -27,6 +27,8 @@ If Pi already works, you can use the extension without configuring another model
 
 ```jsonc
 {
+  "minRateLimitRemainingPercent": 25,
+  "modelOverrides": {},
   "extraction": { "model": null, "thinking": "low", "maxRolloutsPerStartup": 2 },
   "consolidation": { "model": null, "thinking": "medium" }
 }
@@ -42,7 +44,11 @@ Background requests send selected material to the configured model and count tow
 
 The local SQLite database records reported token counts per extraction batch and consolidation run, including available usage from failed requests. Counts use the selected provider and model (the configured route for a virtual model). Reasoning tokens, when reported, are part of output. No prices or request content are stored in these records.
 
-The extension checks official Codex OAuth and Anthropic OAuth usage windows and DeepSeek balance availability. It skips work when any visible window has less than 25% remaining or a provider reports a limit. Exactly 25% is allowed. When a balance has no known total, only availability is checked. Other providers use quota signals and response headers exposed by Pi. If a check is unsupported or fails, normal scheduling applies. Credentials for custom endpoints are never forwarded to official usage APIs.
+The default reserve is 25%. Set `minRateLimitRemainingPercent` to an integer from 0 to 100. Exactly the threshold is allowed. Set it to 0 to disable percentage checks. Explicit denials, including HTTP 402 and 429, still stop further requests for that model in the current run.
+
+For example, `"modelOverrides": { "openai-codex/gpt-6.3-astra": { "minRateLimitRemainingPercent": 10 } }` reserves 10% for that model, even when inherited from Pi. A physical model override takes precedence over a virtual model override. Models without overrides use the global reserve.
+
+Each run checks official Codex OAuth and Anthropic OAuth usage windows and DeepSeek balance availability when supported. Any visible window below the reserve blocks the model. Background response headers apply only to this run. The next run checks again, ignoring old SQLite pause records. If quota information is unavailable or a check fails without an explicit denial, normal scheduling applies, including for local models. Credentials for custom endpoints are never forwarded to official usage APIs.
 
 ## Scheduling and recall
 

@@ -131,7 +131,7 @@ export async function schedule(
       )
       .all(current, now, now, store.cutoff(10), now - 6 * HOUR, limit);
     if (t.signal?.aborted) return;
-    if (rows.length && t.quota && !(await t.quota.check(t.model))) return;
+    if (rows.length && t.quota && !(await t.quota.check(t.model))) rows.length = 0;
     if (t.signal?.aborted) return;
     const jobs = store.tx(() =>
       rows.flatMap((row) => {

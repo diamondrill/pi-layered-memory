@@ -16,9 +16,10 @@ import {
 import { schedule } from '../src/schedule.ts';
 import { writeFileSync, utimesSync } from 'node:fs';
 import { budget, extract, type Target } from '../src/models.ts';
-import { blocked } from '../src/config.ts';
+import { offlineWorker } from './offline.ts';
+import { blocked, settings } from '../src/config.ts';
 import { Store } from '../src/store.ts';
-import { quota, observe } from '../src/quota.ts';
+import { quota } from '../src/quota.ts';
 
 test('mixed-case, fixed windows, 25 percent boundary, unrelated headers', () => {
   assert.ok(blocked(200, { 'X-RateLimit-Limit-Tokens': '100', 'x-ratelimit-remaining-tokens': '24' }));
@@ -27,15 +28,7 @@ test('mixed-case, fixed windows, 25 percent boundary, unrelated headers', () => 
   assert.ok(blocked(200, { 'X-Codex-Secondary-Used-Percent': '75.01' }));
   assert.ok(!blocked(200, { 'x-ratelimit-limit-requests': '', 'x-ratelimit-remaining-requests': '' }));
 });
-test('official quota endpoints only; query failure is not a rate limit; another instance sees 429', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'pi-memory-quota-')),
-    a = new Store(root),
-    b = new Store(root);
-  t.after(() => {
-    a.db.close();
-    b.db.close();
-    rmSync(root, { recursive: true, force: true });
-  });
+test('only official endpoints are queried and limits expire with the run', async (t) => {
   const registry = {
     isUsingOAuth: () => true,
     getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
@@ -48,8 +41,10 @@ test('official quota endpoints only; query failure is not a rate limit; another 
     if (body === null) throw new TypeError('offline');
     return Response.json(body);
   });
-  const allowed = async (provider: string, baseUrl: string) =>
-    quota(a, registry, new AbortController().signal).check({ provider, baseUrl } as Target['model']);
+  const allowed = async (provider: string, baseUrl: string) => {
+    const model = { provider, baseUrl, id: 'test' } as Target['model'];
+    return quota(settings('{}'), { registry, model }, new AbortController().signal).check(model);
+  };
   body = { rate_limit: { primary_window: { used_percent: 75 }, secondary_window: { used_percent: 76 } } };
   assert.equal(await allowed('openai-codex', 'https://chatgpt.com/backend-api'), false);
   body = { rate_limit: { primary_window: { used_percent: 75 } } };
@@ -69,15 +64,82 @@ test('official quota endpoints only; query failure is not a rate limit; another 
     'https://api.deepseek.com/user/balance',
     'https://api.deepseek.com/user/balance',
   ]);
-  const batch = quota(b, registry, new AbortController().signal);
-  const model = { provider: 'other', baseUrl: 'https://example.com' } as Target['model'];
+  const model = { provider: 'other', baseUrl: 'https://example.com', id: 'test' } as Target['model'];
+  const batch = quota(settings('{}'), { registry, model }, new AbortController().signal);
   batch.response({ status: 200, headers: {} }, model);
   assert.equal(batch.stopped, false);
   batch.response({ status: 429, headers: { 'Retry-After': '120' } }, model);
   batch.response({ status: 200, headers: {} }, model);
   assert.equal(batch.stopped, true);
-  assert.equal(await allowed('other', 'https://example.com'), false);
+  assert.equal(await allowed('other', 'https://example.com'), true);
 });
+test('each run checks current windows and applies the selected model threshold', async (t) => {
+  const cfg = settings(JSON.stringify({
+    minRateLimitRemainingPercent: 20,
+    modelOverrides: {
+      'openai-codex/low': { minRateLimitRemainingPercent: 10 },
+      'openai-codex/zero': { minRateLimitRemainingPercent: 0 },
+    },
+  }));
+  const registry = {
+    isUsingOAuth: () => true,
+    getApiKeyAndHeaders: async () => ({ ok: true, apiKey: 'test-key' }),
+  } as unknown as ModelRegistry;
+  let used = 90, denied = false, probes = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    probes++;
+    return Response.json({ rate_limit: { allowed: !denied, primary_window: { used_percent: used } } });
+  });
+  const run = async (id: string) => {
+    const model = { provider: 'openai-codex', id, baseUrl: 'https://chatgpt.com/backend-api' } as Target['model'];
+    const guard = quota(cfg, { registry, model }, new AbortController().signal);
+    const first = await guard.check(model);
+    assert.equal(await guard.check(model), first);
+    return first;
+  };
+  assert.equal(await run('default'), false);
+  assert.equal(await run('low'), true);
+  used = 91;
+  assert.equal(await run('low'), false);
+  used = 101;
+  assert.equal(await run('zero'), true);
+  denied = true;
+  assert.equal(await run('zero'), false);
+  denied = false;
+  used = 0;
+  assert.equal(await run('default'), true);
+  assert.equal(probes, 6);
+});
+
+test('headers respect model overrides, hard limits and unknown local quotas', async () => {
+  const cfg = settings('{"modelOverrides":{"local/a":{"minRateLimitRemainingPercent":10}}}');
+  const model = { provider: 'local', id: 'a', baseUrl: 'http://localhost' } as Target['model'];
+  const batch = quota(cfg, { model, registry: {} as ModelRegistry }, new AbortController().signal);
+  assert.equal(await batch.check(model), true);
+  batch.response({ status: 200, headers: { 'x-codex-primary-used-percent': '90' } }, model);
+  assert.equal(batch.stopped, false);
+  batch.response({ status: 200, headers: { 'x-codex-primary-used-percent': '91' } }, model);
+  assert.equal(batch.stopped, true);
+  const route = { ...model, api: 'pi-virtual', id: 'route' } as Target['model'];
+  const routed = quota(
+    settings(JSON.stringify({ modelOverrides: {
+      'local/route': { minRateLimitRemainingPercent: 5 },
+      'local/a': { minRateLimitRemainingPercent: 10 },
+    } })),
+    { model: route, registry: {} as ModelRegistry },
+    new AbortController().signal
+  );
+  const response = { status: 200, headers: { 'x-codex-primary-used-percent': '91' } };
+  routed.response(response, { ...model, id: 'other' });
+  assert.equal(routed.stopped, false);
+  routed.response(response, model);
+  assert.equal(routed.stopped, true);
+  assert.equal(blocked(200, { 'anthropic-ratelimit-unified-5h-utilization': '0.9' }, 10), false);
+  assert.equal(blocked(200, { 'x-ratelimit-limit-tokens': '100', 'x-ratelimit-remaining-tokens': '9' }, 10), true);
+  assert.equal(blocked(200, { 'x-codex-primary-used-percent': '100' }, 0), false);
+  for (const status of [402, 429]) assert.equal(blocked(status, {}, 0), true);
+});
+
 test('quota denial and shutdown do not spend attempts, publish drafts or call a provider', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-denied-')),
     store = new Store(root);
@@ -111,24 +173,36 @@ test('quota denial and shutdown do not spend attempts, publish drafts or call a 
     contextWindow: 128000,
     maxTokens: 8192,
   } as Target['model'];
-  observe(store, 'test', { status: 429, headers: {} });
+  const guard = quota(settings('{}'), { model, registry }, ctrl.signal);
+  guard.response({ status: 429, headers: {} }, model);
   const target: Target = {
     model,
     registry,
     thinking: 'low',
-    quota: quota(store, registry, ctrl.signal),
+    quota: guard,
     signal: ctrl.signal,
   };
-  for (let i = 0; i < 2; i++) {
-    await schedule(store, root, 'active', { extraction: target, consolidation: target }, now);
-    const row = store.db.prepare('SELECT * FROM sessions').get()!;
-    assert.equal(row.attempts, 0);
-    assert.equal(row.owner, null);
-    assert.equal(store.pending().length, 1);
-    assert.equal(store.db.prepare('SELECT retry FROM publication').get()!.retry, 0);
-    store.db.exec('DELETE FROM limits');
-    ctrl.abort();
-  }
+  await schedule(store, root, 'active', { extraction: target, consolidation: target }, now);
+  const row = store.db.prepare('SELECT * FROM sessions').get()!;
+  assert.equal(row.attempts, 0);
+  assert.equal(row.owner, null);
+  assert.equal(store.pending().length, 1);
+  assert.equal(store.db.prepare('SELECT retry FROM publication').get()!.retry, 0);
+  const { provider, target: consolidation } = await offlineWorker(root);
+  const code = `await tools.inspect_memory({id:"diff"});
+    return await tools.update_memory({id:"core",text:${JSON.stringify(core('other model'))}});`;
+  provider.setResponses([
+    fauxAssistantMessage(fauxToolCall('codemode', { code }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('done'),
+  ]);
+  await schedule(store, root, 'active', {
+    extraction: target,
+    consolidation: { ...consolidation, quota: quota(settings('{}'), consolidation, ctrl.signal) },
+  }, now);
+  assert.equal(store.current().core, core('other model'));
+  ctrl.abort();
+  await schedule(store, root, 'active', { extraction: target }, now);
+  assert.equal(store.db.prepare('SELECT attempts FROM sessions').get()!.attempts, 0);
 });
 test('zero advertised limits on Pi virtual models must not erase a session or pass zero output tokens', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-memory-virtual-'));

@@ -1,4 +1,9 @@
 {
+  // Global reserve (0-100). An exact provider/model override also applies when inherited from Pi.
+  "minRateLimitRemainingPercent": 25,
+  "modelOverrides": {
+    "openai-codex/gpt-6.3-astra": { "minRateLimitRemainingPercent": 10 }
+  },
   // Choose a lightweight model that summarizes long conversations accurately and reliably returns structured output.
   "extraction": { "model": "deepseek/deepseek-flash", "thinking": "low", "maxRolloutsPerStartup": 2 },
   // Choose a model with strong reasoning and reliable tool use to reconcile conflicting information across sessions and update memory files.

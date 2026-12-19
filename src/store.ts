@@ -54,7 +54,6 @@ export class Store {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS token_usage(time INTEGER,stage TEXT,provider TEXT,model TEXT,
         input INTEGER,output INTEGER,cache_read INTEGER,cache_write INTEGER,reasoning INTEGER);
-      CREATE TABLE IF NOT EXISTS limits(provider TEXT PRIMARY KEY,until INTEGER);
       CREATE TABLE IF NOT EXISTS days(d TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,path TEXT,version INTEGER,processed INTEGER,
         owner TEXT,expires INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,retry INTEGER DEFAULT 0,error TEXT);

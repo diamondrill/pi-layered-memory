@@ -6,6 +6,14 @@ import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 import type { Target } from './models.ts';
 
 export const DEFAULT_CLAIMS = 2;
+const DEFAULT_RESERVE = 25;
+const modelId = /^\S+\/\S+$/;
+
+function reserve(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100)
+    throw Error('Expected minRateLimitRemainingPercent to be an integer from 0 to 100');
+  return value;
+}
 type Stage = { model: string | null; thinking: Target['thinking'] };
 export function settings(text: string) {
   const errors: ParseError[] = [];
@@ -15,9 +23,26 @@ export function settings(text: string) {
     !data ||
     typeof data !== 'object' ||
     Array.isArray(data) ||
-    Object.keys(data).some((k) => !['extraction', 'consolidation'].includes(k))
+    Object.keys(data).some(
+      (k) => !['extraction', 'consolidation', 'minRateLimitRemainingPercent', 'modelOverrides'].includes(k)
+    )
   )
     throw Error('Invalid memory config');
+  const minRateLimitRemainingPercent = reserve(
+    data.minRateLimitRemainingPercent === undefined ? DEFAULT_RESERVE : data.minRateLimitRemainingPercent
+  );
+  const modelOverrides: Record<string, { minRateLimitRemainingPercent?: number }> =
+    data.modelOverrides === undefined ? {} : data.modelOverrides;
+  if (!modelOverrides || typeof modelOverrides !== 'object' || Array.isArray(modelOverrides))
+    throw Error('Invalid modelOverrides');
+  for (const [key, entry] of Object.entries(modelOverrides)) {
+    if (
+      !modelId.test(key) || !entry || typeof entry !== 'object' || Array.isArray(entry) ||
+      Object.keys(entry).some((k) => k !== 'minRateLimitRemainingPercent')
+    )
+      throw Error('Expected a provider/model quota override');
+    if (entry.minRateLimitRemainingPercent !== undefined) reserve(entry.minRateLimitRemainingPercent);
+  }
   function stage(name: string, level: string): Stage {
     const entry = data[name] === undefined ? {} : data[name];
     if (
@@ -31,7 +56,7 @@ export function settings(text: string) {
       throw Error('Invalid ' + name + ' configuration');
     const model = entry.model ?? null,
       thinking = entry.thinking ?? level;
-    if (model !== null && (typeof model !== 'string' || !/^\S+\/\S+$/.test(model)))
+    if (model !== null && (typeof model !== 'string' || !modelId.test(model)))
       throw Error('Expected provider/model');
     if (!['low', 'medium', 'high'].includes(thinking)) throw Error('Invalid thinking level');
     return { model, thinking };
@@ -42,6 +67,8 @@ export function settings(text: string) {
   if (!Number.isInteger(maxRolloutsPerStartup) || maxRolloutsPerStartup < 1 || maxRolloutsPerStartup > 128)
     throw Error('Expected extraction.maxRolloutsPerStartup to be an integer from 1 to 128');
   return {
+    minRateLimitRemainingPercent,
+    modelOverrides,
     extraction: { ...extraction, maxRolloutsPerStartup },
     consolidation: stage('consolidation', 'medium'),
   };
@@ -54,6 +81,9 @@ export function initializeConfig(file: string) {
   writeFileSync(
     tmp,
     `{
+  // Reserve 0-100 percent. Model overrides use "provider/model" keys.
+  "minRateLimitRemainingPercent": ${defaults.minRateLimitRemainingPercent},
+  "modelOverrides": {},
   // null uses the current Pi model and its quota. Set "provider/model" to override.
   // Choose a lightweight model with reliable structured output.
   // maxRolloutsPerStartup limits claims per check and across instances (1-128).
@@ -85,18 +115,19 @@ export function target(ctx: ExtensionContext, stage: Stage): Target | undefined 
   if (!model) return undefined;
   return { model, registry, thinking: stage.thinking };
 }
-export function blocked(status: number, headers: Record<string, string>) {
+export function blocked(status: number, headers: Record<string, string>, minimum = DEFAULT_RESERVE) {
   if (status === 429 || status === 402) return true;
+  if (minimum === 0) return false;
   const h = new Headers(headers);
   for (const [key, value] of h.entries()) {
-    if (/^x-codex-.+-used-percent$/.test(key) && Number(value) > 75) return true;
-    if (/^anthropic-ratelimit-unified-.+-utilization$/.test(key) && Number(value) > 0.75) return true;
+    if (/^x-codex-.+-used-percent$/.test(key) && Number(value) > 100 - minimum) return true;
+    if (/^anthropic-ratelimit-unified-.+-utilization$/.test(key) && Number(value) > (100 - minimum) / 100) return true;
     if (
       /^(?:x|anthropic)-ratelimit-remaining-(?:tokens|requests)(?:-.+)?$/.test(key) ||
       /^anthropic-ratelimit-(?:tokens|requests)-remaining$/.test(key)
     ) {
       const limit = Number(h.get(key.replace('remaining', 'limit')));
-      if (limit > 0 && value.trim() && Number(value) < limit / 4) return true;
+      if (limit > 0 && value.trim() && Number(value) * 100 < limit * minimum) return true;
     }
   }
   return false;

@@ -2,7 +2,7 @@ import { getAgentDir, SettingsManager, type ExtensionAPI, type ExtensionContext 
 import { Type } from 'typebox';
 import { join } from 'node:path';
 import { Store } from './store.ts';
-import { quota, observe } from './quota.ts';
+import { quota } from './quota.ts';
 import { spawnSync } from 'node:child_process';
 import { config, target, initializeConfig } from './config.ts';
 import { original, recall, sections } from './recall.ts';
@@ -46,9 +46,6 @@ export default function memory(pi: ExtensionAPI) {
       reminded = true;
     }
   });
-  pi.on('after_provider_response', (e, ctx) => {
-    if (ctx.model && !controller.signal.aborted) observe(store(), ctx.model.provider, e);
-  });
   function launch(ctx: ExtensionContext, onlyNotes = false) {
     if (!gitReady || controller.signal.aborted) return;
     if (task) {
@@ -62,11 +59,14 @@ export default function memory(pi: ExtensionAPI) {
       .then(async () => {
         const cfg = config(file);
         const signal = controller.signal;
-        const guard = quota(db, ctx.modelRegistry, signal);
+        const guards = new Map<string, ReturnType<typeof quota>>();
         const timeouts = requestTimeouts(SettingsManager.inMemory(pi.getSettings()));
         function available(stage: typeof cfg.consolidation) {
           const t = target(ctx, stage);
-          return t && { ...t, signal, quota: guard, timeouts };
+          if (!t) return;
+          const key = t.model.provider + '/' + t.model.id;
+          if (!guards.has(key)) guards.set(key, quota(cfg, t, signal));
+          return { ...t, signal, quota: guards.get(key)!, timeouts };
         }
         await schedule(
           db,
