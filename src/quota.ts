@@ -1,33 +1,11 @@
 import type { ModelRegistry } from '@earendil-works/pi-coding-agent';
-import { blocked } from './config.ts';
-import type { Store } from './store.ts';
+import { blocked, type settings } from './config.ts';
 import type { Target } from './models.ts';
 
 type ResponseInfo = { status: number; headers: Record<string, string> };
 type Model = Target['model'];
 export class QuotaStop extends Error {}
-export function observe(db: Store, provider: string, r: ResponseInfo) {
-  if (!blocked(r.status, r.headers)) return false;
-  const h = new Headers(r.headers),
-    now = Date.now();
-  const retry = h.get('retry-after');
-  let until = now + 60000;
-  if (retry) until = (Number(retry) > 0 ? now + Number(retry) * 1000 : Date.parse(retry)) || until;
-  for (const [key, v] of h.entries()) {
-    if (key.endsWith('used-percent') && Number(v) > 75) {
-      const reset = Number(h.get(key.replace('used-percent', 'reset-after-seconds')));
-      if (Number.isFinite(reset) && reset > 0) until = Math.max(until, now + reset * 1000);
-    }
-  }
-  db.db
-    .prepare(
-      'INSERT INTO limits VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET until=max(until,excluded.until)'
-    )
-    .run(provider, until);
-  return true;
-}
-
-async function available(model: Model, registry: ModelRegistry, signal: AbortSignal) {
+async function available(model: Model, registry: ModelRegistry, signal: AbortSignal, minimum: number) {
   const p = model.provider;
   let url: string;
   if (p === 'deepseek' && model.baseUrl === 'https://api.deepseek.com')
@@ -65,9 +43,10 @@ async function available(model: Model, registry: ModelRegistry, signal: AbortSig
     }
     const body = await response.json();
     if (p === 'deepseek') return body?.is_available !== false;
+    const maxUsed = minimum === 0 ? Infinity : 100 - minimum;
     if (p === 'anthropic')
       return !Object.values(body ?? {}).some(
-        (item) => item && typeof item === 'object' && 'utilization' in item && Number(item.utilization) > 75
+        (item) => item && typeof item === 'object' && 'utilization' in item && Number(item.utilization) > maxUsed
       );
     const windows = [body?.rate_limit];
     if (Array.isArray(body?.additional_rate_limits))
@@ -76,8 +55,8 @@ async function available(model: Model, registry: ModelRegistry, signal: AbortSig
       (w) =>
         w?.limit_reached === true ||
         w?.allowed === false ||
-        w?.primary_window?.used_percent > 75 ||
-        w?.secondary_window?.used_percent > 75
+        w?.primary_window?.used_percent > maxUsed ||
+        w?.secondary_window?.used_percent > maxUsed
     );
   } catch (err) {
     signal.throwIfAborted();
@@ -87,18 +66,24 @@ async function available(model: Model, registry: ModelRegistry, signal: AbortSig
 }
 
 // A direct Pi call may select a different physical provider on each turn.
-export function quota(db: Store, registry: ModelRegistry, signal: AbortSignal) {
+export function quota(
+  cfg: ReturnType<typeof settings>,
+  target: Pick<Target, 'model' | 'registry'>,
+  signal: AbortSignal
+) {
+  const override = (model: Model) =>
+    cfg.modelOverrides[model.provider + '/' + model.id]?.minRateLimitRemainingPercent;
+  const minimum = (model: Model) => override(model) ?? override(target.model) ?? cfg.minRateLimitRemainingPercent;
   const probes = new Map<string, Promise<boolean>>();
   let stopped = false;
   const check = async (model: Model) => {
     signal.throwIfAborted();
     if (stopped) return false;
-    if (db.db.prepare('SELECT 1 FROM limits WHERE provider=? AND until>?').get(model.provider, Date.now()))
-      return false;
     if (model.api === 'pi-virtual') return true;
-    const key = model.provider + ' ' + model.baseUrl;
-    if (!probes.has(key)) probes.set(key, available(model, registry, signal));
-    return probes.get(key)!;
+    const key = model.provider + ' ' + model.id + ' ' + model.baseUrl;
+    if (!probes.has(key)) probes.set(key, available(model, target.registry, signal, minimum(model)));
+    if (!(await probes.get(key)!)) stopped = true;
+    return !stopped;
   };
   return {
     check,
@@ -106,14 +91,11 @@ export function quota(db: Store, registry: ModelRegistry, signal: AbortSignal) {
       return stopped;
     },
     async guard(model: Model) {
-      if (!(await check(model))) {
-        stopped = true;
-        throw new QuotaStop('Quota protected');
-      }
+      if (!(await check(model))) throw new QuotaStop('Quota protected');
       signal.throwIfAborted();
     },
     response(r: ResponseInfo, model: Model) {
-      if (observe(db, model.provider, r)) stopped = true;
+      if (blocked(r.status, r.headers, minimum(model))) stopped = true;
     },
   };
 }

@@ -7,13 +7,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import { ModelRuntime, ModelRegistry, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { settings, target } from '../src/config.ts';
-import { quota, observe, QuotaStop } from '../src/quota.ts';
+import { quota, QuotaStop } from '../src/quota.ts';
 import { extract } from '../src/models.ts';
-import { Store } from '../src/store.ts';
 
-test('Pi routing protects a limited physical endpoint before POST, honors a real 429, never substitutes providers', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'pi-memory-http-')),
-    store = new Store(root);
+test('a real 429 stops a virtual route only until the next run without substituting providers', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-memory-http-'));
   let hits = 0,
     status = 429;
   const server = createServer((req, res) => {
@@ -25,7 +23,6 @@ test('Pi routing protects a limited physical endpoint before POST, honors a real
   t.after(() => {
     server.close();
     server.closeAllConnections();
-    store.db.close();
     rmSync(root, { recursive: true, force: true });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -67,25 +64,13 @@ test('Pi routing protects a limited physical endpoint before POST, honors a real
   assert.equal(target(ctx, cfg.consolidation), undefined);
   assert.equal(target(ctx, settings('{}').extraction)?.model, model);
   const t0 = target(ctx, cfg.extraction)!;
-  const request = () =>
-    extract(
-      { ...t0, quota: quota(store, registry, new AbortController().signal) },
-      '[usr user unknown] fixture'
-    );
-  // Keep the limit active through provider startup; the test explicitly clears it below.
-  observe(store, model.provider, { status: 429, headers: { 'retry-after': '90' } });
-  await assert.rejects(request(), QuotaStop);
-  assert.equal(hits, 0);
-  store.db.exec('DELETE FROM limits');
+  const batch = quota(cfg, t0, new AbortController().signal);
+  const request = (guard = batch) => extract({ ...t0, quota: guard }, '[usr user unknown] fixture');
   await assert.rejects(request(), QuotaStop);
   assert.equal(hits, 1);
-  assert.ok(
-    Number(store.db.prepare('SELECT until FROM limits WHERE provider=?').get(model.provider)?.until) >
-      Date.now() + 85000
-  );
   await assert.rejects(request(), QuotaStop);
   assert.equal(hits, 1);
-  store.db.exec('DELETE FROM limits');
   status = 503;
-  await assert.rejects(request(), /Extraction HTTP 503/);
+  await assert.rejects(request(quota(cfg, t0, new AbortController().signal)), /Extraction HTTP 503/);
+  assert.equal(hits, 2);
 });

@@ -31,6 +31,24 @@ test('extraction claim limit defaults to two and only accepts integers from 1 to
     assert.throws(() => settings(JSON.stringify({ extraction: { maxRolloutsPerStartup: value } })));
   assert.throws(() => settings('{"consolidation":{"maxRolloutsPerStartup":8}}'));
 });
+test('quota defaults and model overrides use integer percentages from 0 to 100', () => {
+  assert.equal(settings('{}').minRateLimitRemainingPercent, 25);
+  for (const n of [0, 10, 100]) {
+    const cfg = settings(JSON.stringify({
+      minRateLimitRemainingPercent: n,
+      modelOverrides: { 'test/a/b': { minRateLimitRemainingPercent: n } },
+    }));
+    assert.equal(cfg.minRateLimitRemainingPercent, n);
+    assert.equal(cfg.modelOverrides['test/a/b'].minRateLimitRemainingPercent, n);
+  }
+  for (const n of [-1, 101, 1.5, '8', null, false]) {
+    assert.throws(() => settings(JSON.stringify({ minRateLimitRemainingPercent: n })));
+    assert.throws(() => settings(JSON.stringify({ modelOverrides: { 'p/m': { minRateLimitRemainingPercent: n } } })));
+  }
+  for (const modelOverrides of [null, [], { invalid: {} }, { 'p/m': null }, { 'p/m': { unexpected: 1 } }])
+    assert.throws(() => settings(JSON.stringify({ modelOverrides })));
+});
+
 test('Flash example, no implicit substitution and quota threshold', () => {
   const cfg = settings(readFileSync(new URL('../config.example.jsonc', import.meta.url), 'utf8'));
   assert.equal(cfg.extraction.model, 'deepseek/deepseek-flash');
