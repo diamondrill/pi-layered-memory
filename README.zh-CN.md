@@ -17,7 +17,7 @@
 | 来源 | 安装 | 更新 |
 |---|---|---|
 | GitHub 主线 | `pi install git:github.com/diamondrill/pi-layered-memory` | `pi update git:github.com/diamondrill/pi-layered-memory` |
-| npm 正式版（首次发布后可用） | `pi install npm:@diamondrill/pi-layered-memory` | `pi update npm:@diamondrill/pi-layered-memory` |
+| [npm 正式版](https://www.npmjs.com/package/@diamondrill/pi-layered-memory) | `pi install npm:@diamondrill/pi-layered-memory` | `pi update npm:@diamondrill/pi-layered-memory` |
 
 重启 Pi 或执行 `/reload`。用 `pi list` 检查来源。切换来源前，先用 `pi remove <原来源>` 解除原有注册。卸载会保留记忆数据。请勿与另一个插件 `npm:pi-memory` 同时启用。
 

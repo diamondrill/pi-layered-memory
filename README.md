@@ -17,7 +17,7 @@ You need Pi (tested with 1.10.0 and 1.11.0), Node.js 22.19.0 or later, and [Git]
 | Source | Install | Update |
 |---|---|---|
 | GitHub main | `pi install git:github.com/diamondrill/pi-layered-memory` | `pi update git:github.com/diamondrill/pi-layered-memory` |
-| npm releases (after first publication) | `pi install npm:@diamondrill/pi-layered-memory` | `pi update npm:@diamondrill/pi-layered-memory` |
+| [npm releases](https://www.npmjs.com/package/@diamondrill/pi-layered-memory) | `pi install npm:@diamondrill/pi-layered-memory` | `pi update npm:@diamondrill/pi-layered-memory` |
 
 Restart Pi or run `/reload`. Check the source with `pi list`. Before switching sources, run `pi remove <old-source>`. Removal keeps your memory data. Disable the separate `npm:pi-memory` extension before using this one.
 
