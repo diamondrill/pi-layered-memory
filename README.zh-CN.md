@@ -2,20 +2,24 @@
 
 [English](README.md) | 简体中文
 
-Pi 原生记忆扩展。首次使用从近期会话提取摘要，后台整合为长期记忆。每轮提供核心、专题目录和待处理的用户变更；主模型按需读取专题、搜索历史或核对已定位的原文。多个 Pi 实例共享 SQLite 和本地 Git 基准，不需要常驻服务、向量库或额外检索插件。
+在 Pi 中继续上次的工作。每轮对话只需带上核心记忆、专题目录和待处理的纠正。需要细节时，Pi 可以读取专题、搜索会话摘要，或回到原始消息核对当时的决定。
+
+![分层记忆：每轮提供核心和专题目录，按需读取专题或核对原文](assets/preview.png)
+
+多个 Pi 实例共享本地 SQLite 数据库和 Git 基准，无需额外的检索服务或向量库。后台先从闲置会话提取摘要，再将摘要整合到长期记忆中。
+
+**模型与数据：** 记忆保存在本机。后台处理会把选取的会话内容或记忆材料发给相应模型，并消耗其额度。两个阶段默认继承当前 Pi 模型，也可以分别指定。
 
 ## 快速开始
 
-请先安装 Pi 1.10.0、Node.js 22.19.0 或更高版本和 Git。SQLite 由 Node.js 自带，不需要另外安装数据库或启动服务。当前版本从源码安装：
+需要 Pi（已在 1.10.0 和 1.11.0 上测试）、Node.js 22.19.0 或更高版本和 [Git](https://git-scm.com/downloads)。选择一种安装来源：
 
-```sh
-git clone https://github.com/diamondrill/pi-layered-memory.git
-cd pi-layered-memory
-npm ci --omit=dev --legacy-peer-deps --ignore-scripts
-pi install .
-```
+| 来源 | 安装 | 更新 |
+|---|---|---|
+| GitHub 主线 | `pi install git:github.com/diamondrill/pi-layered-memory` | `pi update git:github.com/diamondrill/pi-layered-memory` |
+| [npm 正式版](https://www.npmjs.com/package/@diamondrill/pi-layered-memory) | `pi install npm:@diamondrill/pi-layered-memory` | `pi update npm:@diamondrill/pi-layered-memory` |
 
-重新启动 Pi 或执行 `/reload`。请保留源码目录，Pi 会从该目录加载扩展。用 `pi list` 查看安装路径；在同一目录执行 `pi remove .` 解除注册。卸载保留记忆数据。不要与旧版 `npm:pi-memory` 同时启用。
+重启 Pi 或执行 `/reload`。用 `pi list` 检查来源。切换来源前，先用 `pi remove <原来源>` 解除原有注册。卸载会保留记忆数据。请勿与另一个插件 `npm:pi-memory` 同时启用。
 
 首次进入交互式 Pi 会自动生成配置，保留你已有的设置。没有指定后台模型时，插件会用当前主模型处理近期会话，消耗该模型的额度。可在输入第一条消息前编辑配置。若启动时提示缺少 Git，安装 [Git](https://git-scm.com/downloads)，确认终端能运行 `git --version`，再 `/reload`。在此之前暂停后台模型请求，已有记忆仍可读取。
 

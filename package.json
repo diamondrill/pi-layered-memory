@@ -1,14 +1,31 @@
 {
-  "name": "@diamondrill/pi-memory",
+  "name": "@diamondrill/pi-layered-memory",
   "version": "0.1.0",
-  "private": true,
+  "author": "diamondrill (https://github.com/diamondrill)",
+  "homepage": "https://github.com/diamondrill/pi-layered-memory#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/diamondrill/pi-layered-memory.git"
+  },
+  "bugs": {
+    "url": "https://github.com/diamondrill/pi-layered-memory/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "license": "MIT",
-  "description": "Local, cross-session memory for Pi with topic recall and traceable conversation history.",
+  "description": "Cross-session memory for Pi. Keep a small core in context, recall topics on demand, and trace decisions to original messages.",
   "type": "module",
   "keywords": [
-    "pi-package"
+    "pi-package",
+    "pi-extension",
+    "memory",
+    "long-term-memory",
+    "session-history",
+    "sqlite"
   ],
   "pi": {
+    "image": "./assets/preview.png",
     "extensions": [
       "./src/index.ts"
     ]
@@ -16,6 +33,8 @@
   "files": [
     "src",
     "prompts",
+    "assets/preview.png",
+    "README.zh-CN.md",
     "THIRD_PARTY.md",
     "LICENSE-Codex",
     "config.example.jsonc"

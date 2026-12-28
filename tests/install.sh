@@ -18,7 +18,7 @@ export default function(pi){
 }' >agent/extensions/probe.ts
 npm install --prefix "$tmp/prod" --no-fund --no-audit --offline --ignore-scripts --legacy-peer-deps --omit=dev "$tmp"/*.tgz
 test ! -e prod/node_modules/@earendil-works
-next="$tmp/prod/node_modules/@diamondrill/pi-memory"
+next="$tmp/prod/node_modules/@diamondrill/pi-layered-memory"
 test -f "$next/prompts/extract.md"
 test ! -d "$next/tests"
 cli(){

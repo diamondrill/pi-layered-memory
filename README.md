@@ -2,22 +2,24 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A Pi extension that helps you pick up work across sessions. Each turn starts with a short memory summary, a topic index, and any pending corrections. Pi can then open a topic, search past session summaries, or check a specific message in the original conversation.
+Pick up where you left off in Pi. Each turn starts with core memory, a topic index, and pending corrections. Pi can open a topic, search past session summaries, or check the original message behind a decision.
 
-Two background stages do the work: **extraction** summarizes individual sessions, and **consolidation** updates long-term memory from those summaries. Pi instances share a local SQLite database and a Git baseline. No separate service, vector database, or search plugin is required.
+![Core memory and the topic index load every turn. Topics and session history open on demand.](assets/preview.png)
+
+Pi instances share a local SQLite database and a Git baseline. No separate service, vector database, or search plugin is required. Background **extraction** summarizes idle sessions, then **consolidation** updates long-term memory.
+
+**Models and data:** Storage is local. Background work sends selected session content or memory material to the configured models and uses their quota. Both stages inherit your current Pi model unless you override them.
 
 ## Quick start
 
-Install Pi 1.10.0, Node.js 22.19.0 or later, and [Git](https://git-scm.com/downloads). Node.js includes SQLite. Install the extension from source:
+You need Pi (tested with 1.10.0 and 1.11.0), Node.js 22.19.0 or later, and [Git](https://git-scm.com/downloads). Choose one source:
 
-```sh
-git clone https://github.com/diamondrill/pi-layered-memory.git
-cd pi-layered-memory
-npm ci --omit=dev --legacy-peer-deps --ignore-scripts
-pi install .
-```
+| Source | Install | Update |
+|---|---|---|
+| GitHub main | `pi install git:github.com/diamondrill/pi-layered-memory` | `pi update git:github.com/diamondrill/pi-layered-memory` |
+| [npm releases](https://www.npmjs.com/package/@diamondrill/pi-layered-memory) | `pi install npm:@diamondrill/pi-layered-memory` | `pi update npm:@diamondrill/pi-layered-memory` |
 
-Restart Pi or run `/reload`. Keep the checkout in place: Pi loads the extension from that directory. Run `pi list` to check the path. To uninstall, run `pi remove .` from the checkout. This leaves your memory data intact. Disable the older `npm:pi-memory` extension before using this one.
+Restart Pi or run `/reload`. Check the source with `pi list`. Before switching sources, run `pi remove <old-source>`. Removal keeps your memory data. Disable the separate `npm:pi-memory` extension before using this one.
 
 **Try it:** Tell Pi, “Remember that I prefer TSV for sample lists.” Open another session and ask, “What format should you use for my sample lists?” Explicit notes are available from the next turn. Ordinary conversations follow the background schedule below.
 
