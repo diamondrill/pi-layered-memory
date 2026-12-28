@@ -46,15 +46,20 @@ try {
     );
     assert.equal(pack.status, 0, pack.stderr);
     const meta = Object.values(JSON.parse(pack.stdout))[0];
-    if (dir === cwd)
+    if (dir === cwd) {
+      assert.equal(meta.name, '@diamondrill/pi-layered-memory');
+      assert.ok(!p.private && p.keywords.includes('pi-package'));
+      assert.equal(p.pi.image, './assets/preview.png');
+      assert.ok(meta.files.some((x) => './' + x.path === p.pi.image));
       assert.ok(
         meta.files.every((x) =>
-          /^(src\/|prompts\/|LICENSE(?:-Codex)?$|README(?:\.zh-CN)?\.md$|package\.json$|config\.example\.jsonc$|THIRD_PARTY\.md$)/.test(
+          /^(src\/|prompts\/|assets\/preview\.png$|LICENSE(?:-Codex)?$|README(?:\.zh-CN)?\.md$|package\.json$|config\.example\.jsonc$|THIRD_PARTY\.md$)/.test(
             x.path
           )
         ),
         'unexpected file in package'
       );
+    }
     const tar = p.name + '/-/' + meta.filename;
     const version = { ...p, dist: { tarball: url + tar, integrity: meta.integrity, shasum: meta.shasum } };
     registry.set(tar, readFileSync(join(root, meta.filename)));
